@@ -1,0 +1,121 @@
+.auth-area {
+  display: grid;
+  place-items: start center;
+  padding: clamp(1rem, 5vw, 4rem) 1rem;
+  width: 100%;
+}
+.auth-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 31rem;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 1.25rem;
+  padding: clamp(1.25rem, 4vw, 2.5rem);
+}
+.auth-card .auth-mark {
+  display: inline-grid;
+  place-items: center;
+  background: var(--accent);
+  color: white;
+  padding: 0.65rem;
+  border-radius: 0.75rem;
+  margin-bottom: 1rem;
+}
+.auth-card h1 {
+  margin: 0 0 0.5rem;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+  font-size: clamp(1.7rem, 4vw, 2.2rem);
+}
+.auth-card p {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 0.5rem 0 1rem;
+}
+.auth-card label {
+  display: grid;
+  gap: 0.4rem;
+  margin: 1rem 0;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.auth-card :is(input, textarea, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0.72rem;
+  font: inherit;
+  color: var(--text);
+}
+.auth-card textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 0.83rem;
+}
+.auth-methods {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  margin: 1.25rem 0 1.5rem;
+}
+.auth-methods button {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  text-align: left;
+  border-radius: 0.55rem;
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 0.67rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.auth-methods button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.auth-card button {
+  cursor: pointer;
+}
+.auth-card button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.auth-submit,
+.auth-cancel {
+  width: 100%;
+  border: 0;
+  border-radius: 0.55rem;
+  padding: 0.8rem 1rem;
+  margin-top: 0.5rem;
+  font: inherit;
+  font-weight: 600;
+}
+.auth-submit {
+  color: white;
+  background: var(--accent);
+}
+.auth-cancel {
+  color: var(--text);
+  background: var(--bg);
+}
+.auth-qr {
+  text-align: center;
+}
+.auth-qr img {
+  max-width: 100%;
+  height: auto;
+}
+.auth-card .auth-error {
+  color: var(--danger, #b93c34);
+}
+@media (max-width: 360px) {
+  .auth-methods {
+    grid-template-columns: 1fr;
+  }
+}
