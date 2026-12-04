@@ -10,9 +10,10 @@ import {
   type EventTemplate,
 } from "nostr-tools";
 import { AuthSession } from "../src/features/auth/session";
+import { testSessionVault } from "./helpers/sessionVault";
 import { TestRelay } from "./helpers/TestRelay";
 
-it("pairs over a loopback NIP-46 relay and signs with the remote user key while keeping pairing credentials in RAM", async () => {
+it("restores a NIP-46 signer after refresh without persisting the pairing secret or URI", async () => {
   const relay = new TestRelay();
   await once(relay.server, "listening");
   const peer = new SimplePool();
@@ -26,7 +27,8 @@ it("pairs over a loopback NIP-46 relay and signs with the remote user key while 
       records.delete(key);
     },
   };
-  const session = new AuthSession(backend);
+  const vault = testSessionVault();
+  const session = new AuthSession(backend, vault);
   const remote = generateSecretKey();
   const remotePubkey = getPublicKey(remote);
   const user = generateSecretKey();
@@ -100,10 +102,29 @@ it("pairs over a loopback NIP-46 relay and signs with the remote user key while 
       JSON.stringify([session.snapshot().account]),
     );
     expect(records.get("accounts")).not.toContain(pairingSecret);
-    const refreshed = new AuthSession(backend);
-    await refreshed.restore();
-    expect(refreshed.snapshot().account?.pubkey).toBe(pubkey);
-    expect(refreshed.snapshot().signer).toBeNull();
+    const remoteSession = new TextDecoder().decode(
+      (await vault.read(pubkey, "nip46"))!,
+    );
+    expect(remoteSession).not.toContain(pairingSecret);
+    expect(remoteSession).not.toContain("nostrconnect:");
+    const refreshed = new AuthSession(backend, vault);
+    try {
+      await refreshed.restore();
+      expect(refreshed.snapshot().account?.pubkey).toBe(pubkey);
+      const afterRefresh = await refreshed
+        .snapshot()
+        .signer!.signEvent({
+          kind: 30301,
+          tags: [["d", "restored-board"]],
+          content: "Restored Project",
+          created_at: timestamp(),
+        });
+      expect(verifyEvent(afterRefresh)).toBe(true);
+      expect(afterRefresh.pubkey).toBe(pubkey);
+    } finally {
+      await refreshed.logout();
+    }
+    expect(await vault.read(pubkey, "nip46")).toBeNull();
   } finally {
     clearTimeout(timeout);
     control.abort();

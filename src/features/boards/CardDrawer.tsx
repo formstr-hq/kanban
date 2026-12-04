@@ -9,10 +9,15 @@ import {
   ExternalLink,
   MessageSquare,
   Paperclip,
+  Plus,
   Send,
   Trash2,
+  X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRelayRead } from "../../app/useRelayRead";
+import { PersonAvatar, PersonName } from "../../components/NostrProfile";
+import { AssigneePicker } from "./AssigneePicker";
 import { sortedColumns, statusFor } from "./columns";
 import {
   BoardDialog,
@@ -28,18 +33,33 @@ import {
 function Comments({
   board,
   sdk,
+  observe,
   pubkey,
   revision,
+  loadingCards,
   card,
 }: BoardViewProps & { card: KanbanCard }) {
-  const [items, setItems] = useState<KanbanComment[]>();
+  const [fallbackItems, setItems] = useState<KanbanComment[]>();
   const [text, setText] = useState("");
   const [reload, setReload] = useState(0);
-  const [fetchError, setFetchError] = useState("");
+  const [fallbackError, setFetchError] = useState("");
+  const watchComments = useMemo(
+    () => observe?.((reader) => reader.fetchComments(board, card.id)) ?? null,
+    [observe, board, card.id],
+  );
+  const stream = useRelayRead(watchComments, []);
+  const items = observe ? stream.data : fallbackItems;
+  const loading = observe ? stream.loading : !items;
+  const fetchError = observe ? stream.error : fallbackError;
+  const refresh = () => {
+    if (observe) void stream.refresh();
+    else setReload((value) => value + 1);
+  };
   const { busy, error, run } = useAction();
   const people = roster(board);
-  const mayComment = Boolean(pubkey && canComment(board, pubkey));
+  const mayComment = !loadingCards && Boolean(pubkey && canComment(board, pubkey));
   useEffect(() => {
+    if (observe) return;
     let active = true;
     void sdk
       .fetchComments(board, card.id)
@@ -56,7 +76,7 @@ function Comments({
     return () => {
       active = false;
     };
-  }, [sdk, board, card.id, revision, reload]);
+  }, [observe, sdk, board, card.id, revision, reload]);
   async function post() {
     if (!mayComment || !text.trim()) return;
     const tokens =
@@ -76,18 +96,20 @@ function Comments({
       content: text.trim(),
       mentions: [...mentions],
     });
-    setItems((current) => [
-      ...(current ?? []).filter((item) => item.id !== saved.id),
-      saved,
-    ]);
+    if (!observe)
+      setItems((current) => [
+        ...(current ?? []).filter((item) => item.id !== saved.id),
+        saved,
+      ]);
     setText("");
-    setReload((i) => i + 1);
+    refresh();
   }
   async function remove(comment: KanbanComment) {
-    if (comment.pubkey !== pubkey) return;
+    if (loadingCards || comment.pubkey !== pubkey) return;
     await sdk.deleteComment(comment);
-    setItems((current) => current?.filter((item) => item.id !== comment.id));
-    setReload((i) => i + 1);
+    if (!observe)
+      setItems((current) => current?.filter((item) => item.id !== comment.id));
+    refresh();
   }
   return (
     <section className="kb-comments">
@@ -98,10 +120,12 @@ function Comments({
       {items?.map((comment) => (
         <article key={comment.id}>
           <div className="kb-comment-by">
+            <PersonAvatar pubkey={comment.authorPubkey} />
             <strong>
-              {comment.authorPubkey === pubkey
-                ? "You"
-                : shortKey(comment.authorPubkey)}
+              <PersonName
+                pubkey={comment.authorPubkey}
+                you={comment.authorPubkey === pubkey}
+              />
             </strong>
             <time dateTime={new Date(comment.createdAt * 1000).toISOString()}>
               {new Date(comment.createdAt * 1000).toLocaleDateString()}
@@ -121,14 +145,14 @@ function Comments({
           <p>{comment.content}</p>
           {comment.mentions.map((key) => (
             <small className="kb-tag" key={key}>
-              @{shortKey(key)}
+              @<PersonName pubkey={key} />
             </small>
           ))}
         </article>
       ))}
       {!fetchError && !items?.length && (
         <p className="kb-muted">
-          {items ? "No comments yet." : "Loading comments…"}
+          {loading ? "Loading comments…" : "No comments yet."}
         </p>
       )}
       {mayComment && (
@@ -169,7 +193,7 @@ function Comments({
               <option value="">Mention a member</option>
               {people.map((key) => (
                 <option value={key} key={key}>
-                  {shortKey(key)}
+                  <PersonName pubkey={key} />
                 </option>
               ))}
             </select>
@@ -185,7 +209,7 @@ function Comments({
         <button
           type="button"
           className="kb-btn"
-          onClick={() => setReload((i) => i + 1)}
+          onClick={refresh}
         >
           Retry comments
         </button>
@@ -206,7 +230,7 @@ export function CardDrawer(
   },
 ) {
   const { board, sdk, cards, card, pubkey, onClose, onRefresh } = props;
-  const write = Boolean(pubkey && canEditCards(board, pubkey));
+  const write = !props.loadingCards && Boolean(pubkey && canEditCards(board, pubkey));
   const [baseVersion] = useState(card?.eventId);
   const [title, setTitle] = useState(card?.title ?? "");
   const [description, setDescription] = useState(card?.description ?? "");
@@ -214,10 +238,20 @@ export function CardDrawer(
     card?.status ?? props.initialStatus ?? "",
   );
   const [labels, setLabels] = useState(card?.labels.join("\n") ?? "");
-  const [assignees, setAssignees] = useState(card?.assignees.join("\n") ?? "");
-  const [attachments, setAttachments] = useState(
-    card?.attachments.join("\n") ?? "",
+  const [assignees, setAssignees] = useState(() =>
+    unique((card?.assignees ?? []).map((value) => {
+      try {
+        return publicKey(value);
+      } catch {
+        return value;
+      }
+    })),
   );
+  const [pickingAssignees, setPickingAssignees] = useState(false);
+  const [attachments, setAttachments] = useState(() =>
+    (card?.attachments ?? []).map((value, id) => ({ id, value })),
+  );
+  const nextAttachmentId = useRef(card?.attachments.length ?? 0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { busy, error, run } = useAction();
   const stale = baseVersion !== card?.eventId;
@@ -226,7 +260,7 @@ export function CardDrawer(
   async function save() {
     if (!write || stale)
       throw new Error("Reopen the card to edit its latest version.");
-    const refs = unique(attachments.split("\n"));
+    const refs = unique(attachments.map(({ value }) => value));
     if (
       refs.some(
         (value) => !card?.attachments.includes(value) && !webLink(value),
@@ -235,12 +269,11 @@ export function CardDrawer(
       throw new Error("Use an HTTP or HTTPS link for each new attachment.");
     if (!title.trim()) throw new Error("Enter a card title.");
     if (!activeStatus) throw new Error("Choose a column for this card.");
-    const keys = unique(assignees.split(/[\s,]+/)).map(publicKey);
     const draft = {
       title: title.trim(),
       description: description.trim(),
       labels: unique(labels.split("\n")),
-      assignees: unique(keys),
+      assignees: unique(assignees.map(publicKey)),
       attachments: refs,
       status,
     };
@@ -267,14 +300,15 @@ export function CardDrawer(
     onClose();
     await onRefresh();
   }
-  return (
+  const editor = (
     <BoardDialog
-      drawer
+      className="kb-card-dialog"
+      dismissOnBackdrop
       title={card ? "Card details" : "New card"}
       onClose={onClose}
       busy={busy}
     >
-      <div className="kb-drawer-content">
+      <div className="kb-dialog-body">
         <form
           className="kb-form"
           onSubmit={(e) => {
@@ -327,65 +361,127 @@ export function CardDrawer(
                 onChange={(e) => setLabels(e.target.value)}
               />
             </label>
-            <label>
-              Assignees <small>(npub or hex key per line)</small>
-              <textarea
-                rows={2}
-                spellCheck={false}
-                value={assignees}
-                onChange={(e) => setAssignees(e.target.value)}
-              />
-            </label>
-            {write && (
-              <select
-                value=""
-                aria-label="Add assignee from board"
-                onChange={(e) =>
-                  setAssignees(
-                    unique([...assignees.split("\n"), e.target.value]).join(
-                      "\n",
-                    ),
-                  )
-                }
-              >
-                <option value="">Choose from board members</option>
-                {roster(board).map((key) => (
-                  <option key={key} value={key}>
-                    {key === pubkey ? "You" : shortKey(key)}
-                  </option>
-                ))}
-              </select>
-            )}
-            <label>
-              <span>
-                <Paperclip size={14} /> Attachment links{" "}
-                <small>(one per line)</small>
-              </span>
-              <textarea
-                rows={2}
-                value={attachments}
-                onChange={(e) => setAttachments(e.target.value)}
-              />
-            </label>
+            <section className="kb-assignees">
+              <div className="kb-assignees-head">
+                <h3>Assignees</h3>
+                {write && (
+                  <button
+                    type="button"
+                    className="kb-btn"
+                    aria-haspopup="dialog"
+                    onClick={() => setPickingAssignees(true)}
+                  >
+                    <Plus size={16} aria-hidden="true" />
+                    Add assignees
+                  </button>
+                )}
+              </div>
+              {assignees.length ? (
+                <ul className="kb-assignee-chips">
+                  {assignees.map((key) => (
+                    <li key={key}>
+                      <PersonAvatar pubkey={key} />
+                      <span>
+                        <PersonName pubkey={key} you={key === pubkey} />
+                      </span>
+                      {write && (
+                        <button
+                          className="kb-icon"
+                          type="button"
+                          aria-label={
+                            key === pubkey
+                              ? "Remove yourself as assignee"
+                              : `Remove assignee ${shortKey(key)}`
+                          }
+                          onClick={() =>
+                            setAssignees((current) => current.filter((item) => item !== key))
+                          }
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="kb-muted">No assignees</p>}
+            </section>
+            <section className="kb-attachments">
+              <div className="kb-attachments-head">
+                <h3><Paperclip size={15} aria-hidden="true" /> Attachment links</h3>
+                {write && (
+                  <button
+                    type="button"
+                    className="kb-btn"
+                    onClick={() => {
+                      const id = nextAttachmentId.current++;
+                      setAttachments((current) => [...current, { id, value: "" }]);
+                    }}
+                  >
+                    <Plus size={16} aria-hidden="true" />
+                    Add link
+                  </button>
+                )}
+              </div>
+              {!attachments.length && <p className="kb-muted">No attachment links</p>}
+              {attachments.map(({ id, value }, index) => {
+                const url = webLink(value);
+                const number = index + 1;
+                if (!write)
+                  return url ? (
+                    <a
+                      key={id}
+                      className="kb-attachment"
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {value} <ExternalLink size={13} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span key={id} className="kb-attachment">{value}</span>
+                  );
+                return (
+                  <div key={id} className="kb-attachment-row">
+                    <input
+                      autoFocus={id >= (card?.attachments.length ?? 0)}
+                      aria-label={`Attachment link ${number}`}
+                      inputMode="url"
+                      placeholder="https://example.com"
+                      spellCheck={false}
+                      value={value}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setAttachments((current) => current.map((row) =>
+                          row.id === id ? { ...row, value } : row,
+                        ));
+                      }}
+                    />
+                    {url && (
+                      <a
+                        className="kb-icon"
+                        aria-label={`Open attachment link ${number}`}
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <ExternalLink size={15} aria-hidden="true" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="kb-icon"
+                      aria-label={`Remove attachment link ${number}`}
+                      onClick={() =>
+                        setAttachments((current) => current.filter((row) => row.id !== id))
+                      }
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            </section>
           </fieldset>
-          {card?.attachments.map((value, i) => {
-            const url = webLink(value);
-            return url ? (
-              <a
-                key={i}
-                className="kb-attachment"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {value} <ExternalLink size={13} />
-              </a>
-            ) : (
-              <span key={i} className="kb-attachment">
-                {value}
-              </span>
-            );
-          })}
           {Boolean(card?.links.length) && (
             <section>
               <h3>Linked cards</h3>
@@ -453,5 +549,22 @@ export function CardDrawer(
         {card && board.isPrivate && <Comments {...props} card={card} />}
       </div>
     </BoardDialog>
+  );
+  return (
+    <>
+      {editor}
+      {pickingAssignees && (
+        <AssigneePicker
+          board={board}
+          pubkey={pubkey}
+          assignees={assignees}
+          onClose={() => setPickingAssignees(false)}
+          onApply={(keys) => {
+            setAssignees(keys);
+            setPickingAssignees(false);
+          }}
+        />
+      )}
+    </>
   );
 }

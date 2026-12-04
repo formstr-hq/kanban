@@ -23,20 +23,25 @@ export const defaultRelays = [
   "wss://relay.nostr.band",
 ];
 
-export function normalizeRelay(input: string) {
+export function parseRelayUrl(input: string) {
   const url = new URL(input.trim());
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (
     (url.protocol !== "wss:" && !(loopback && url.protocol === "ws:")) ||
     url.username ||
     url.password ||
-    url.hash ||
-    url.search
+    url.hash
   ) {
     throw new Error(
       "Enter a secure WebSocket relay URL. Local test relays may use ws://.",
     );
   }
+  return url;
+}
+
+export function normalizeRelay(input: string) {
+  const url = parseRelayUrl(input);
+  if (url.search) throw new Error("Configured relay URLs cannot contain a query string.");
   return url.href.replace(/\/$/, "");
 }
 

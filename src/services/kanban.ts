@@ -1,5 +1,6 @@
 import {
   KanbanSDK,
+  ViewKeyRequiredError,
   KANBAN_KINDS as kinds,
   boardCoordinate,
   boardPointer,
@@ -14,6 +15,7 @@ import {
   type BoardDraft,
   type BoardInvitation,
   type KanbanBoard,
+  type KanbanCard,
   type KanbanSigner,
   type NostrRuntime,
 } from "@formstr/kanban-sdk";
@@ -27,28 +29,39 @@ import {
   type Filter,
   type VerifiedEvent,
 } from "nostr-tools";
+import { relayRead, type ObserveRelayRead } from "./relayRead";
+import { normalizeRelay, parseRelayUrl } from "../utils/preferences";
 
 const deadline = 5000;
 const pubkeyPattern = /^[a-f0-9]{64}$/;
 type Relay = Awaited<ReturnType<SimplePool["ensureRelay"]>>;
+export type DiscoveredBoard = KanbanBoard & { firstKnownAt?: number };
+export type AssignedTask = {
+  board: KanbanBoard;
+  card: KanbanCard & { firstKnownAt?: number };
+};
 
 function transportUrls(urls: readonly string[]) {
   const distinct = new Set<string>();
   for (const raw of urls) {
     try {
-      const url = new URL(raw);
-      const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(
-        url.hostname,
-      );
-      if (url.protocol !== "wss:" && !(loopback && url.protocol === "ws:"))
-        continue;
-      if (url.username || url.password || url.hash) continue;
-      distinct.add(url.href);
+      distinct.add(parseRelayUrl(raw).href);
     } catch {
       /* Ignore unusable NIP-65 hints from other clients. */
     }
   }
   return [...distinct];
+}
+
+export async function probeRelay(url: string) {
+  const relay = normalizeRelay(url);
+  // A draft relay has not been authorized to request the user's signature.
+  const client = createClient([relay]);
+  try {
+    await client.runtime.querySync([relay], { kinds: [0], limit: 1 });
+  } finally {
+    client.dispose();
+  }
 }
 
 function validTimestamp(value: number) {
@@ -233,17 +246,16 @@ class WorkspaceSDK extends KanbanSDK {
   override async fetchBoardByCoordinate(coordinate: string, viewKey?: string) {
     const address = /^(30301|32301):([a-f0-9]{64}):(.+)$/s.exec(coordinate);
     if (!address) return null;
-    // 0.1.1 splits the d identifier on every colon. NIP-01 allows colons
-    // inside d, so use its exported decoders for this less common case.
-    const board = address[3].includes(":")
-      ? await this.readColonIdentifier(
-          Number(address[1]),
-          address[2],
-          address[3],
-          coordinate,
-          viewKey,
-        )
-      : await super.fetchBoardByCoordinate(coordinate, viewKey);
+    const kind = Number(address[1]);
+    if (kind === kinds.privateBoard && !viewKey)
+      throw new ViewKeyRequiredError(coordinate);
+    const board = await this.readBoard(
+      kind,
+      address[2],
+      address[3],
+      coordinate,
+      viewKey,
+    );
     if (!board || !validBoard(board) || boardCoordinate(board) !== coordinate)
       return null;
     if (
@@ -254,7 +266,7 @@ class WorkspaceSDK extends KanbanSDK {
     return board;
   }
 
-  private async readColonIdentifier(
+  private async readBoard(
     kind: number,
     author: string,
     id: string,
@@ -332,18 +344,33 @@ class WorkspaceSDK extends KanbanSDK {
     return current;
   }
 
-  private contentReader(board: KanbanBoard) {
+  private contentReader(board: KanbanBoard, prefetchDeletions = false) {
     // Encrypted tags do not pass through NIP-01's normal tag-shape validation.
     // Check their shape before passing them into the SDK's parsers/winner fold.
     // This short-lived SDK shares our pool and never retains the view key.
     const key = board.viewKey;
     const coordinate = boardCoordinate(board);
+    const writers = new Set([board.pubkey, ...board.maintainers]);
+    // The SDK requests tombstones after fetching cards. Start both reads together.
+    const deletions = prefetchDeletions
+      ? this.transport.querySync([...this.relays], {
+          kinds: [kinds.deletion],
+          authors: [...writers],
+        })
+      : undefined;
+    // The SDK can skip this query entirely when a board has no cards.
+    void deletions?.catch(() => {});
     const runtime: NostrRuntime = {
       ...this.transport,
       querySync: async (urls, filter, timeout) => {
+        if (
+          deletions &&
+          filter.kinds?.length === 1 &&
+          filter.kinds[0] === kinds.deletion
+        )
+          return deletions;
         const events = await this.transport.querySync(urls, filter, timeout);
         if (!key || !filter["#b"]) return events;
-        const writers = new Set([board.pubkey, ...board.maintainers]);
         const commenters = new Set([...writers, ...board.members]);
         const valid: Event[] = [];
         for (const event of events) {
@@ -477,7 +504,7 @@ class WorkspaceSDK extends KanbanSDK {
   }
 
   override async fetchCards(board: KanbanBoard) {
-    return (await this.contentReader(board).fetchCards(board)).filter(
+    return (await this.contentReader(board, true).fetchCards(board)).filter(
       (card) =>
         card.boardCoordinate === boardCoordinate(board) &&
         Number.isFinite(card.rank) &&
@@ -517,7 +544,7 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
   const watches = new Set<() => void>();
   let disposed = false;
 
-  async function connection(url: string, timeout: number) {
+  async function connection(url: string, timeout?: number) {
     if (disposed) throw new Error("The account session has closed.");
     const relay = await pool.ensureRelay(url, { connectionTimeout: timeout });
     if (disposed) {
@@ -618,30 +645,47 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
     return { unsub };
   }
 
-  const runtime: NostrRuntime = {
-    async querySync(targets, filter, timeout = deadline) {
-      const results = await Promise.allSettled(
-        transportUrls(targets).map(async (url) => {
+  const pendingReads = new Map<string, Promise<Event[]>>();
+  function querySync(
+    targets: string[],
+    filter: Filter,
+    timeout = deadline,
+  ) {
+    const urls = transportUrls(targets);
+    const key = JSON.stringify([urls, filter, timeout]);
+    const existing = pendingReads.get(key);
+    if (existing) return existing;
+
+    const query = new Promise<Event[]>((resolve, reject) => {
+      const events = new Map<string, Event>();
+      let successful = false;
+      const finish = () => {
+        if (successful) resolve([...events.values()]);
+        else
+          reject(
+            new Error(
+              "No relay completed the request. Check your relay connections and retry.",
+            ),
+          );
+      };
+      void Promise.allSettled(
+        urls.map(async (url) => {
           const relay = await connection(url, timeout);
-          return authenticated(relay, () =>
+          const response = await authenticated(relay, () =>
             readSnapshot(relay, filter, timeout),
           );
+          for (const event of response)
+            if (matchFilter(filter, event)) events.set(event.id, event);
+          successful = true;
         }),
-      );
-      const responses = results.filter(
-        (result) => result.status === "fulfilled",
-      );
-      if (!responses.length)
-        throw new Error(
-          "No relay completed the request. Check your relay connections and retry.",
-        );
-      const events = new Map<string, Event>();
-      for (const response of responses) {
-        for (const event of response.value)
-          if (matchFilter(filter, event)) events.set(event.id, event);
-      }
-      return [...events.values()];
-    },
+      ).then(finish);
+    }).finally(() => pendingReads.delete(key));
+    pendingReads.set(key, query);
+    return query;
+  }
+
+  const runtime: NostrRuntime = {
+    querySync,
     async publish(targets, event, timeout = deadline) {
       if (!validEvent(event)) throw new Error("Invalid signed event.");
       try {
@@ -661,30 +705,242 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
     subscribe,
   };
   const sdk = new WorkspaceSDK(runtime, urls, signer);
+  async function discover(pubkey: string, reader = sdk, includePrivate = true) {
+    if (!pubkeyPattern.test(pubkey))
+      throw new Error("Invalid account public key.");
+    const [owned, sharedCandidates, privateBoards] = await Promise.all([
+      reader.fetchBoards({ authors: [pubkey] }),
+      reader.fetchBoards({ maintainedBy: pubkey }),
+      signer && includePrivate ? reader.fetchPrivateBoards() : Promise.resolve([]),
+    ]);
+    // Membership changes can stop matching #p, so track the current coordinate.
+    const shared = await Promise.all(
+      sharedCandidates
+        .filter((b) => b.pubkey !== pubkey)
+        .map((board) => reader.fetchBoardByCoordinate(boardCoordinate(board))),
+    );
+    const found = new Map<string, KanbanBoard>();
+    for (const board of [...owned, ...shared, ...privateBoards]) {
+      if (board && validBoard(board) && inBoard(board, pubkey))
+        found.set(boardCoordinate(board), board);
+    }
+    return [...found.values()].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  const listen: Parameters<typeof relayRead>[0] = (targets, filter, handlers) => {
+    let stopped = false;
+    const channels = targets.map((url) => {
+      let sub: ReturnType<Relay["prepareSubscription"]> | undefined;
+      let opening = false;
+      async function open(tryAuth = true) {
+        if (opening || sub || stopped || disposed) return;
+        opening = true;
+        handlers.reconnecting(url);
+        try {
+          const relay = await connection(url);
+          if (stopped || disposed) return;
+          // Send REQ directly so nostr-tools does not synthesize EOSE via a timer.
+          relay.idleSince = undefined;
+          relay.ongoingOperations++;
+          const subscription = relay.prepareSubscription([filter], {
+            onevent: (event) => {
+              if (stopped) return;
+              if (
+                event.kind === kinds.publicCard &&
+                filter["#a"] &&
+                !filter["#a"].includes(
+                  event.tags.find(([name]) => name === "a")?.[1] ?? "",
+                )
+              )
+                return;
+              handlers.event(event);
+            },
+            oneose: () => {
+              if (!stopped) handlers.complete(url);
+            },
+            onclose: (reason) => {
+              if (sub !== subscription) return;
+              sub = undefined;
+              if (stopped || disposed) return;
+              if (signer && tryAuth && reason.startsWith("auth-required:")) {
+                opening = true;
+                void relay.auth(signAuth).then(
+                  () => {
+                    opening = false;
+                    void open(false);
+                  },
+                  () => {
+                    opening = false;
+                    if (!stopped) handlers.failed(url);
+                  },
+                );
+              } else handlers.failed(url);
+            },
+          });
+          sub = subscription;
+          opening = false;
+          try {
+            await relay.send(JSON.stringify(["REQ", subscription.id, filter]));
+          } catch {
+            if (sub === subscription) subscription.close();
+          }
+        } catch {
+          opening = false;
+          if (!stopped) handlers.failed(url);
+        }
+      }
+      void open();
+      function close() {
+        const previous = sub;
+        sub = undefined;
+        previous?.close();
+      }
+      return {
+        restart() {
+          close();
+          void open();
+        },
+        stop: close,
+      };
+    });
+    return {
+      restart: () => channels.forEach((channel) => channel.restart()),
+      stop() {
+        stopped = true;
+        channels.forEach((channel) => channel.stop());
+      },
+    };
+  };
+
+  function observe<T>(
+    read: (reader: WorkspaceSDK) => Promise<T>,
+    onEvent?: (event: Event) => void,
+  ): ObserveRelayRead<T> {
+    return (update, reportError) => {
+      const decryptions = new Map<string, Promise<string>>();
+      const readerSigner = signer && {
+        getPublicKey: signer.getPublicKey.bind(signer),
+        signEvent: signer.signEvent.bind(signer),
+        nip44Encrypt: signer.nip44Encrypt.bind(signer),
+        nip44Decrypt(pubkey: string, ciphertext: string) {
+          const key = JSON.stringify([pubkey, ciphertext]);
+          let result = decryptions.get(key);
+          if (!result) {
+            result = signer.nip44Decrypt(pubkey, ciphertext).catch((error) => {
+              decryptions.delete(key);
+              throw error;
+            });
+            decryptions.set(key, result);
+          }
+          return result;
+        },
+      };
+      const stream = relayRead(
+        listen,
+        (querySync) =>
+          read(new WorkspaceSDK({ ...runtime, querySync }, urls, readerSigner)),
+        update,
+        reportError,
+        onEvent,
+      );
+      const stop = () => {
+        watches.delete(stop);
+        stream.stop();
+        decryptions.clear();
+      };
+      watches.add(stop);
+      return { ...stream, stop };
+    };
+  }
+
   return {
     sdk,
     runtime,
-    async discover(pubkey: string) {
-      if (!pubkeyPattern.test(pubkey))
-        throw new Error("Invalid account public key.");
-      const [owned, sharedCandidates, privateBoards] = await Promise.all([
-        sdk.fetchBoards({ authors: [pubkey] }),
-        sdk.fetchBoards({ maintainedBy: pubkey }),
-        signer ? sdk.fetchPrivateBoards() : Promise.resolve([]),
-      ]);
-      // An older relay can still match #p after a different relay received a
-      // revocation. Look up current versions without the membership predicate.
-      const shared = await Promise.all(
-        sharedCandidates
-          .filter((b) => b.pubkey !== pubkey)
-          .map((board) => sdk.fetchBoardByCoordinate(boardCoordinate(board))),
-      );
-      const found = new Map<string, KanbanBoard>();
-      for (const board of [...owned, ...shared, ...privateBoards]) {
-        if (board && validBoard(board) && inBoard(board, pubkey))
-          found.set(boardCoordinate(board), board);
-      }
-      return [...found.values()].sort((a, b) => b.createdAt - a.createdAt);
+    discover: (pubkey: string) => discover(pubkey),
+    observe,
+    observeTasks(pubkey: string, boards: () => readonly KanbanBoard[]): ObserveRelayRead<AssignedTask[]> {
+      return (update, reportError) => {
+        const earliest = new Map<string, number>();
+        const rememberDate = (event: Event) => {
+          if (event.kind !== kinds.publicCard && event.kind !== kinds.privateCard)
+            return;
+          const id = event.tags.find(([key]) => key === "d")?.[1];
+          if (!id) return;
+          const address = `${event.kind}:${event.pubkey}:${id}`;
+          earliest.set(
+            address,
+            Math.min(earliest.get(address) ?? event.created_at, event.created_at),
+          );
+        };
+        return observe(async (reader): Promise<AssignedTask[]> => {
+          // These reads use the live event cache, so an unfinished relay does
+          // not delay cards from another board.
+          const rows = await Promise.all(
+            boards().map(async (board) =>
+              (await reader.fetchCards(board))
+                .filter((card) => !card.binned && card.assignees.includes(pubkey))
+                .map((card) => {
+                  const kind = card.isPrivate ? kinds.privateCard : kinds.publicCard;
+                  const firstKnownAt = earliest.get(`${kind}:${card.pubkey}:${card.id}`);
+                  return { board, card: { ...card, firstKnownAt } };
+                }),
+            ),
+          );
+          return rows.flat().sort((a, b) => b.card.createdAt - a.card.createdAt);
+        }, rememberDate)(update, reportError);
+      };
+    },
+    observeBoards(pubkey: string): ObserveRelayRead<DiscoveredBoard[]> {
+      return (update) => {
+        const earliest = new Map<string, number>();
+        const rememberDate = (event: Event) => {
+          if (event.kind !== kinds.publicBoard && event.kind !== kinds.privateBoard)
+            return;
+          const id = event.tags.find(([key]) => key === "d")?.[1];
+          if (!id) return;
+          const coordinate = `${event.kind}:${event.pubkey}:${id}`;
+          earliest.set(
+            coordinate,
+            Math.min(earliest.get(coordinate) ?? event.created_at, event.created_at),
+          );
+        };
+        const snapshots = [
+          { data: [] as KanbanBoard[], loading: true, error: "" },
+          { data: [] as KanbanBoard[], loading: !!signer, error: "" },
+        ];
+        const reads = [observe((reader) => discover(pubkey, reader, false), rememberDate)];
+        if (signer)
+          reads.push(
+            observe(
+              async (reader) =>
+                (await reader.fetchPrivateBoards()).filter((board) => inBoard(board, pubkey)),
+              rememberDate,
+            ),
+          );
+        const streams = reads.map((read, index) => {
+          const receive: Parameters<typeof read>[0] = (snapshot) => {
+            snapshots[index] = snapshot;
+            update({
+              data: snapshots
+                .flatMap(({ data }) => data)
+                .map((board) => ({
+                  ...board,
+                  firstKnownAt: earliest.get(boardCoordinate(board)),
+                }))
+                .sort((a, b) => b.createdAt - a.createdAt),
+              loading: snapshots.some(({ loading }) => loading),
+              error: snapshots.find(({ error }) => error)?.error ?? "",
+            });
+          };
+          return read(receive, (error) =>
+            receive({ ...snapshots[index], loading: false, error }),
+          );
+        });
+        return {
+          stop: () => streams.forEach((stream) => stream.stop()),
+          refresh: (restart) => streams.forEach((stream) => stream.refresh(restart)),
+        };
+      };
     },
     watch(filters: Filter[], onChange: () => void) {
       // Refetch authoritative state at EOSE (also on reconnect), then coalesce

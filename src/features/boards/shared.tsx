@@ -1,14 +1,28 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { X } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import type { KanbanBoard, KanbanCard, KanbanSDK } from "@formstr/kanban-sdk";
+import type { Client } from "../../app/types";
 
 export interface BoardViewProps {
   board: KanbanBoard;
   cards: KanbanCard[];
   pubkey: string | null;
   sdk: KanbanSDK;
-  onRefresh: (nextBoard?: KanbanBoard) => Promise<void>;
+  observe?: Client["observe"];
+  onRefresh: (
+    nextBoard?: KanbanBoard,
+    refreshLibrary?: boolean,
+  ) => Promise<void>;
+  loadingCards?: boolean;
+  refreshError?: string;
   revision: number;
 }
 
@@ -89,26 +103,48 @@ export function BoardDialog({
   onClose,
   busy,
   drawer,
+  className,
+  dismissOnBackdrop,
   children,
 }: {
   title: string;
   onClose: () => void;
   busy?: boolean;
   drawer?: boolean;
+  className?: string;
+  dismissOnBackdrop?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
   const titleId = useId();
   useEffect(() => {
     const el = ref.current;
     el?.showModal();
     return () => el?.close();
   }, []);
+  function isBackdrop(event: MouseEvent<HTMLDialogElement>) {
+    if (event.target !== event.currentTarget) return false;
+    const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+    const { clientX, clientY } = event;
+    return clientX < left || clientX > right || clientY < top || clientY > bottom;
+  }
   return (
     <dialog
-      className={drawer ? "kb-dialog kb-drawer" : "kb-dialog"}
+      className={["kb-dialog", drawer && "kb-drawer", className].filter(Boolean).join(" ")}
       ref={ref}
       aria-labelledby={titleId}
+      onPointerDown={(event) => {
+        pressedBackdrop.current = !!dismissOnBackdrop && isBackdrop(event);
+      }}
+      onPointerCancel={() => {
+        pressedBackdrop.current = false;
+      }}
+      onClick={(event) => {
+        const shouldClose = pressedBackdrop.current && isBackdrop(event);
+        pressedBackdrop.current = false;
+        if (shouldClose && !busy) onClose();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) onClose();

@@ -1,3 +1,8 @@
+import {
+  PersonAvatar,
+  PersonName,
+  PersonProfile,
+} from "../../components/NostrProfile";
 import { useState } from "react";
 import { UserPlus, UserRoundMinus } from "lucide-react";
 import {
@@ -24,6 +29,7 @@ export function Members({
   const { busy, error, run } = useAction();
   const owner = pubkey === board.pubkey;
   const people = roster(board);
+  const [selected, setSelected] = useState("");
   async function invite(key: string, newRole: typeof role, message?: string) {
     if (!owner) return;
     try {
@@ -74,13 +80,19 @@ export function Members({
             const editor = board.maintainers.includes(key);
             return (
               <li key={key}>
-                <span className="kb-avatar" aria-hidden="true">
-                  {key.slice(0, 2).toUpperCase()}
-                </span>
-                <div className="kb-roster-name" title={key}>
-                  {shortKey(key)}
+                <PersonAvatar pubkey={key} />
+                <button
+                  type="button"
+                  className="kb-roster-name"
+                  title={key}
+                  aria-expanded={selected === key}
+                  onClick={() =>
+                    setSelected((current) => (current === key ? "" : key))
+                  }
+                >
+                  <PersonName pubkey={key} />
                   {key === pubkey && <small>You</small>}
-                </div>
+                </button>
                 {owner && board.isPrivate && !isOwner ? (
                   <select
                     aria-label={"Role for " + shortKey(key)}
@@ -112,6 +124,9 @@ export function Members({
             );
           })}
         </ul>
+        {selected && people.includes(selected) && (
+          <PersonProfile pubkey={selected} />
+        )}
         {owner && !removeKey && (
           <form
             className="kb-form kb-invite"
@@ -170,7 +185,9 @@ export function Members({
         )}
         {removeKey && (
           <div className="kb-confirm">
-            <p>Remove {shortKey(removeKey)} from the board?</p>
+            <p>
+              Remove <PersonName pubkey={removeKey} /> from the board?
+            </p>
             {board.isPrivate && (
               <p>
                 Revocation rotates the key and republishes cards and comments.

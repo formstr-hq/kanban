@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Fingerprint,
   KeyRound,
-  Layers3,
   Plus,
   Puzzle,
   QrCode,
   Smartphone,
 } from "lucide-react";
+import { FormstrLogo } from "../../components/FormstrLogo";
+import { parseRelayUrl } from "../../utils/preferences";
 import { useAuth } from "./context";
 import { encryptedImport } from "./keys";
 import "./auth.css";
@@ -116,6 +117,24 @@ export function LoginPage({
               });
           },
         });
+      } else if (method === "key" || method === "unlock" || method === "create") {
+        const passphrase = field("password");
+        if (method === "create" && passphrase !== field("confirm"))
+          throw new Error("Passphrases must match.");
+        const ncryptsec =
+          method === "key"
+            ? encryptedImport(field("key"), passphrase)
+            : method === "unlock"
+              ? session.encryptedKey
+              : undefined;
+        if (method === "unlock" && !ncryptsec)
+          throw new Error("Select an encrypted key first.");
+        const recoveryKey = await session.loginWithLocalKey(passphrase, {
+          ncryptsec,
+          expectedPubkey: method === "unlock" ? account?.pubkey : undefined,
+          signal: abort.signal,
+        });
+        if (method === "create") created = recoveryKey;
       } else
         await session.change(async (manager, pool) => {
           switch (method) {
@@ -132,7 +151,7 @@ export function LoginPage({
               const relayUrls = new URL(bunker).searchParams.getAll("relay");
               if (
                 !relayUrls.length ||
-                relayUrls.some((url) => new URL(url).protocol !== "wss:")
+                relayUrls.some((url) => parseRelayUrl(url).protocol !== "wss:")
               )
                 throw new Error(
                   "Bunker URIs must include secure WebSocket relays.",
@@ -144,25 +163,6 @@ export function LoginPage({
               });
               break;
             }
-            case "key":
-              await manager.loginWithNcryptsec(
-                encryptedImport(field("key"), field("password")),
-                field("password"),
-              );
-              break;
-            case "unlock":
-              if (!session.encryptedKey)
-                throw new Error("Select an encrypted key first.");
-              await manager.loginWithNcryptsec(
-                session.encryptedKey,
-                field("password"),
-              );
-              break;
-            case "create":
-              if (field("password") !== field("confirm"))
-                throw new Error("Passphrases must match.");
-              created = (await manager.createAccount(field("password")))
-                .ncryptsec;
           }
         }, abort.signal);
       form.reset();
@@ -203,8 +203,8 @@ export function LoginPage({
       <section className="auth-area">
         <div className="auth-card">
           <KeyRound className="auth-mark" aria-hidden="true" />
-          <h1>Save your recovery key</h1>
-          <p>
+          <h1 className="workspace-title">Save your recovery key</h1>
+          <p className="workspace-description">
             Keep this encrypted key and your passphrase somewhere safe. You’ll
             need both to use this account on another device.
           </p>
@@ -235,11 +235,11 @@ export function LoginPage({
   return (
     <section className="auth-area">
       <div className="auth-card">
-        <div className="auth-mark">
-          <Layers3 size={24} aria-hidden="true" />
+        <div className="auth-brand">
+          <FormstrLogo compact />
         </div>
-        <h1>{unlocking ? "Unlock your workspace" : "Connect your identity"}</h1>
-        <p>
+        <h1 className="workspace-title">{unlocking ? "Unlock your workspace" : "Connect your identity"}</h1>
+        <p className="workspace-description">
           {unlocking && account
             ? short(account.npub)
             : "Use your Nostr account to open your boards and collaborate."}

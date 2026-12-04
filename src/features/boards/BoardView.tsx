@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   canEditCards,
+  computeRank,
   type Column,
   type KanbanCard,
 } from "@formstr/kanban-sdk";
@@ -37,7 +38,7 @@ import {
   Paperclip,
   Plus,
   Search,
-  Settings2,
+  Settings,
   SlidersHorizontal,
   Users,
   X,
@@ -58,14 +59,9 @@ import {
   sortedColumns,
   statusFor,
 } from "./columns";
-import {
-  Fault,
-  roster,
-  shortKey,
-  useAction,
-  type BoardViewProps,
-} from "./shared";
+import { Fault, useAction, type BoardViewProps } from "./shared";
 import { resolveDropTarget, columnDroppableId } from "./dndMapping";
+import { PersonAvatar, PersonName } from "../../components/NostrProfile";
 import "./board.css";
 
 function CardTile({
@@ -110,22 +106,32 @@ function CardTile({
           card.links.length > 0) && (
           <span className="kb-card-meta">
             {card.attachments.length > 0 && (
-              <span>
-                <Paperclip size={13} />
-                {card.attachments.length}
+              <span title="Attachments">
+                <Paperclip size={13} aria-label="Attachments" />
               </span>
             )}
             {card.links.length > 0 && (
-              <span>
-                <Link2 size={13} />
-                {card.links.length}
+              <span title="Linked cards">
+                <Link2 size={13} aria-label="Linked cards" />
               </span>
             )}
-            {card.assignees.slice(0, 3).map((key) => (
-              <span className="kb-avatar" key={key} title={shortKey(key)}>
-                {key.slice(0, 2).toUpperCase()}
+            {card.assignees.length > 0 && (
+              <span className="kb-assignee-stack">
+                {Array.from(new Set(card.assignees))
+                  .slice(0, 3)
+                  .map((key) => (
+                    <PersonAvatar key={key} pubkey={key} />
+                  ))}
+                {card.assignees.length === 1 && (
+                  <span className="kb-assignee-name">
+                    <PersonName pubkey={card.assignees[0]} />
+                  </span>
+                )}
+                {card.assignees.length > 3 && (
+                  <span aria-label="More assignees">…</span>
+                )}
               </span>
-            ))}
+            )}
           </span>
         )}
       </button>
@@ -173,16 +179,17 @@ function Lane({
   return (
     <section
       className={"kb-lane" + (isOver ? " kb-over" : "")}
+      data-status={
+        done ? "done" : progress ? "progress" : backlog ? "backlog" : "default"
+      }
       ref={setNodeRef}
       aria-label={column.name}
     >
       <header>
-        <Icon
-          className={done ? "kb-done" : progress ? "kb-progress" : "kb-muted"}
-          size={16}
-        />
+        <span className="kb-lane-icon">
+          <Icon size={16} aria-hidden="true" />
+        </span>
         <h2>{column.name}</h2>
-        <span className="kb-count">{cards.length}</span>
         {write && (
           <button
             className="kb-icon"
@@ -219,7 +226,14 @@ function Lane({
 }
 
 export function BoardView(props: BoardViewProps) {
-  const { board, cards, pubkey, sdk, onRefresh } = props;
+  const {
+    board,
+    cards: snapshot,
+    pubkey,
+    sdk,
+    onRefresh,
+    loadingCards,
+  } = props;
   const { boardId = "", cardId } = useParams();
   const path = "/boards/" + encodeURIComponent(boardId);
   const navigate = useNavigate();
@@ -228,7 +242,44 @@ export function BoardView(props: BoardViewProps) {
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [dragging, setDragging] = useState("");
+  const [savingMove, setSavingMove] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [moves, setMoves] = useState(
+    new Map<
+      string,
+      {
+        boardVersion: string;
+        cardVersion: string;
+        card: KanbanCard;
+      }
+    >(),
+  );
+  const cards = useMemo(
+    () =>
+      snapshot.map((card) => {
+        const move = moves.get(card.id);
+        return move?.boardVersion === board.eventId &&
+          move.cardVersion === card.eventId
+          ? move.card
+          : card;
+      }),
+    [snapshot, moves, board.eventId],
+  );
+  useEffect(() => {
+    setMoves((pending) => {
+      if (!pending.size) return pending;
+      const updated = new Map(pending);
+      const versions = new Map(snapshot.map((card) => [card.id, card.eventId]));
+      for (const [id, move] of pending) {
+        if (
+          move.boardVersion !== board.eventId ||
+          move.cardVersion !== versions.get(id)
+        )
+          updated.delete(id);
+      }
+      return updated.size === pending.size ? pending : updated;
+    });
+  }, [snapshot, board.eventId]);
   const { busy, error, run } = useAction();
   const columns = sortedColumns(board);
   const live = cards.filter((card) => !card.binned);
@@ -237,8 +288,8 @@ export function BoardView(props: BoardViewProps) {
   const allGroups = groupCardsByColumn(board, live);
   const orphans = visible.filter((card) => !columnForCard(board, card));
   const current = cardId && live.find((card) => card.id === cardId);
-  const write = Boolean(pubkey && canEditCards(board, pubkey));
-  const owner = pubkey === board.pubkey;
+  const write = !loadingCards && Boolean(pubkey && canEditCards(board, pubkey));
+  const owner = !loadingCards && pubkey === board.pubkey;
   const labels = collectLabels(live);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -254,7 +305,6 @@ export function BoardView(props: BoardViewProps) {
     if (cardId) navigate(path, { replace: true });
   }
   async function move(event: DragEndEvent) {
-    setDragging("");
     if (!write || !event.over) return;
     const active = String(event.active.id);
     const over = String(event.over.id);
@@ -290,8 +340,38 @@ export function BoardView(props: BoardViewProps) {
         grouped[column.id].filter((card) => card.id !== id),
         destination.index,
       );
-      await sdk.moveCard(board, live, id, statusFor(board, column), index);
-      await onRefresh();
+      const card = live.find((entry) => entry.id === id);
+      const base = snapshot.find((entry) => entry.id === id);
+      if (!card || !base) return;
+      const status = statusFor(board, column);
+      const ranks = allGroups[column.id]
+        .filter((entry) => entry.id !== id)
+        .map((entry) => entry.rank);
+      const previous = moves.get(id);
+      const apply = (value: typeof previous) =>
+        setMoves((pending) => {
+          const updated = new Map(pending);
+          if (value) updated.set(id, value);
+          else updated.delete(id);
+          return updated;
+        });
+      const change = {
+        boardVersion: board.eventId,
+        cardVersion: base.eventId,
+        card: { ...card, status, rank: computeRank(ranks, index) },
+      };
+      apply(change);
+      setSavingMove(true);
+      try {
+        const saved = await sdk.moveCard(board, live, id, status, index);
+        apply({ ...change, card: saved });
+      } catch (error) {
+        apply(previous);
+        throw error;
+      } finally {
+        setSavingMove(false);
+        void onRefresh(undefined, false);
+      }
     }
   }
   async function copyLink() {
@@ -301,7 +381,7 @@ export function BoardView(props: BoardViewProps) {
     setCopied(true);
   }
   return (
-    <main className="kb-board">
+    <main className="page kb-board">
       <div className="kb-board-head">
         <div>
           <div className="kb-eyebrow">
@@ -312,15 +392,19 @@ export function BoardView(props: BoardViewProps) {
                 ? "Private board"
                 : "Public board"}
           </div>
-          <h1>{board.title || "Untitled board"}</h1>
+          <h1 className="workspace-title">{board.title || "Untitled board"}</h1>
           {board.description && (
-            <p className="kb-board-description">{board.description}</p>
+            <p className="workspace-description kb-board-description">{board.description}</p>
           )}
         </div>
         <div className="kb-head-actions">
-          <button className="kb-btn" onClick={() => setPanel("members")}>
+          <button
+            className="kb-btn"
+            disabled={loadingCards}
+            onClick={() => setPanel("members")}
+          >
             <Users size={16} />
-            Members <span className="kb-count">{roster(board).length}</span>
+            Members
           </button>
           <button className="kb-btn" onClick={() => void run(copyLink)}>
             {copied ? <Check size={16} /> : <Link2 size={16} />}{" "}
@@ -333,30 +417,31 @@ export function BoardView(props: BoardViewProps) {
               title="Board settings"
               onClick={() => setPanel("settings")}
             >
-              <Settings2 size={17} />
+              <Settings size={17} aria-hidden="true" />
             </button>
           )}
         </div>
       </div>
       <div className="kb-tools">
-        <label className="kb-search">
-          <Search size={16} />
+        <label className="search-field workspace-control workspace-search-field">
+          <Search size={18} aria-hidden="true" />
           <input
             type="search"
             aria-label="Search cards"
-            placeholder="Search cards"
+            placeholder="Search cards…"
             value={filter.query}
             onChange={(e) => setFilter({ ...filter, query: e.target.value })}
           />
         </label>
         <button
-          className={"kb-btn" + (filtersOpen ? " kb-active" : "")}
+          className={"workspace-control kb-filter-toggle" + (filtersOpen ? " kb-active" : "")}
+          type="button"
           onClick={() => setFiltersOpen(!filtersOpen)}
           aria-expanded={filtersOpen}
         >
-          <SlidersHorizontal size={15} />
+          <SlidersHorizontal size={16} aria-hidden="true" />
           Filters
-          <ChevronDown size={14} />
+          <ChevronDown size={14} aria-hidden="true" />
         </button>
         {isFilterActive(filter) && (
           <button className="kb-clear" onClick={() => setFilter(EMPTY_FILTER)}>
@@ -364,9 +449,11 @@ export function BoardView(props: BoardViewProps) {
             Clear
           </button>
         )}
-        <span className="kb-tool-stats">
-          {visible.length} {visible.length === 1 ? "card" : "cards"}
-        </span>
+        {(loadingCards || savingMove) && (
+          <span className="kb-tool-stats" role="status">
+            {loadingCards ? "Loading cards…" : "Saving move…"}
+          </span>
+        )}
       </div>
       {filtersOpen && (
         <div className="kb-filters">
@@ -407,16 +494,25 @@ export function BoardView(props: BoardViewProps) {
         </div>
       )}
       <Fault>{error}</Fault>
-      {busy && (
-        <p role="status" className="kb-muted">
-          Working…
-        </p>
+      {props.refreshError && (
+        <div className="kb-refresh-error">
+          <Fault>{props.refreshError}</Fault>
+          <button
+            className="kb-btn"
+            onClick={() => void onRefresh(undefined, false)}
+          >
+            Retry
+          </button>
+        </div>
       )}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCorners}
         onDragStart={(e) => setDragging(String(e.active.id).slice(5))}
-        onDragEnd={(event) => void run(() => move(event))}
+        onDragEnd={(event) => {
+          setDragging("");
+          void run(() => move(event));
+        }}
         onDragCancel={() => setDragging("")}
       >
         <div className="kb-lanes">
@@ -440,7 +536,7 @@ export function BoardView(props: BoardViewProps) {
             </button>
           )}
         </div>
-        <DragOverlay>
+        <DragOverlay dropAnimation={null}>
           {dragging ? (
             <div className="kb-drag-overlay">
               {live.find((card) => card.id === dragging)?.title}
@@ -474,7 +570,7 @@ export function BoardView(props: BoardViewProps) {
           onClose={closeCard}
         />
       )}
-      {cardId && !current && (
+      {cardId && !current && !loadingCards && (
         <p className="kb-fault" role="status">
           This card is unavailable.{" "}
           <button className="kb-clear" onClick={closeCard}>

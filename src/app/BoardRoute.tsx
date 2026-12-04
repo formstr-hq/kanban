@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import type { KanbanBoard } from "@formstr/kanban-sdk";
-import { boardFilters } from "../services/kanban";
+import type { KanbanBoard, KanbanCard } from "@formstr/kanban-sdk";
+import { ProfileContext } from "../features/auth/useProfile";
 import { BoardView } from "../features/boards/BoardView";
 import { samples } from "../features/dashboard/examples";
 import { addressHints, coordinate, readAddress } from "../utils/addresses";
-import { useResource } from "./useResource";
+import { useRelayRead } from "./useRelayRead";
 import type { Client } from "./types";
 
 type Props = {
@@ -20,14 +20,16 @@ export function BoardRoute(props: Props) {
   const sample = samples.find((s) => "sample-" + s.board.id === boardId);
   if (sample)
     return (
-      <BoardView
-        board={sample.board}
-        cards={sample.cards}
-        pubkey={null}
-        sdk={props.client.sdk}
-        onRefresh={async () => {}}
-        revision={0}
-      />
+      <ProfileContext.Provider value={null}>
+        <BoardView
+          board={sample.board}
+          cards={sample.cards}
+          pubkey={null}
+          sdk={props.client.sdk}
+          onRefresh={async () => {}}
+          revision={0}
+        />
+      </ProfileContext.Provider>
     );
   return <RelayBoard key={boardId} {...props} address={readAddress(boardId)} />;
 }
@@ -48,44 +50,66 @@ function RelayBoard({
         (url) => new URL(url).href === new URL(hint).href,
       ),
   );
-  const suppliedKey = boards.find((b) => coordinate(b) === address)?.viewKey;
+  const listedBoard = boards.find((board) => coordinate(board) === address);
+  const suppliedKey = listedBoard?.viewKey;
   const latestKey = useRef(suppliedKey);
   const revision = useRef(0);
-  const load = useCallback(async () => {
-    if (!address) return null;
-    const privateMode = address.startsWith("32301:");
-    if (privateMode && !pubkey) return null;
-    let key = privateMode
-      ? latestKey.current ||
-        suppliedKey ||
-        (await client.sdk.lookupBoardViewKey(address))
-      : undefined;
-    if (privateMode && !key) return null;
-    let board = await client.sdk.fetchBoardByCoordinate(address, key);
-    if (privateMode && !board) {
-      key = await client.sdk.lookupBoardViewKey(address);
-      if (key && key !== latestKey.current)
-        board = await client.sdk.fetchBoardByCoordinate(address, key);
+  const seenBoard = useRef(false);
+  type BoardData = {
+    board: KanbanBoard;
+    cards: KanbanCard[];
+    revision: number;
+  };
+  // Show cached columns while the route starts. Editing waits for relay coverage.
+  const observe = useMemo(() => {
+    let previousBoard: KanbanBoard | null = null;
+    return client.observe(async (reader): Promise<BoardData | null> => {
+      if (!address) return null;
+      const privateMode = address.startsWith("32301:");
+      if (privateMode && !pubkey) return null;
+      const key = privateMode
+        ? latestKey.current || (await reader.lookupBoardViewKey(address))
+        : undefined;
+      if (privateMode && !key) return null;
+      let board = await reader.fetchBoardByCoordinate(address, key);
+      if (privateMode && !board) {
+        const updatedKey = await reader.lookupBoardViewKey(address);
+        if (updatedKey && updatedKey !== key)
+          board = await reader.fetchBoardByCoordinate(address, updatedKey);
+      }
+      if (!board) return null;
+      if (
+        previousBoard?.eventId === board.eventId &&
+        previousBoard.viewKey === board.viewKey
+      )
+        board = previousBoard;
+      previousBoard = board;
+      latestKey.current = board.viewKey;
+      seenBoard.current = true;
+      const cards = await reader.fetchCards(board);
+      return { board, cards, revision: ++revision.current };
+    });
+  }, [address, pubkey, client]);
+  const result = useRelayRead(observe, null);
+  useEffect(() => {
+    if (suppliedKey && !latestKey.current) {
+      latestKey.current = suppliedKey;
+      result.recompute();
     }
-    if (!board) return null;
-    const cards = await client.sdk.fetchCards(board);
-    latestKey.current = board.viewKey;
-    return { board, cards, revision: ++revision.current };
-  }, [address, pubkey, client, suppliedKey]);
-  const result = useResource(load, null);
-  const board = result.data?.board;
-  const filters = JSON.stringify(board ? boardFilters(board) : []);
-  useEffect(() => board && remember(board), [board, remember]);
-  useEffect(
-    () => client.watch(JSON.parse(filters), result.refresh),
-    [client, filters, result.refresh],
+  }, [suppliedKey, result.recompute]);
+  const data = result.data ?? (
+    listedBoard && !seenBoard.current && result.loading
+      ? { board: listedBoard, cards: [], revision: 0 }
+      : null
   );
-  const refresh = async (nextBoard?: KanbanBoard) => {
+  const board = data?.board;
+  useEffect(() => board && remember(board), [board, remember]);
+  const refresh = async (nextBoard?: KanbanBoard, refreshLibrary = true) => {
     if (nextBoard) latestKey.current = nextBoard.viewKey;
     await result.refresh();
-    void refreshList();
+    if (refreshLibrary) void refreshList();
   };
-  if (result.error || !result.data)
+  if (!data)
     return (
       <div className="page">
         <div className="empty">
@@ -128,9 +152,12 @@ function RelayBoard({
     );
   return (
     <BoardView
-      {...result.data}
+      {...data}
       pubkey={pubkey}
       sdk={client.sdk}
+      observe={client.observe}
+      loadingCards={result.loading || !!result.error}
+      refreshError={result.error}
       onRefresh={refresh}
     />
   );

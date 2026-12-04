@@ -1,19 +1,22 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
-  Aperture,
+  ArrowUpRight,
   CircleCheck,
   Columns3,
   Fingerprint,
   FolderKanban,
   Globe,
-  Layers,
-  ListFilter,
   Plus,
   Search,
 } from "lucide-react";
 import type { KanbanBoard } from "@formstr/kanban-sdk";
+import type { DiscoveredBoard } from "../../services/kanban";
+import { searchBoardPath } from "../../utils/addresses";
+import { BoardDeleteDialog } from "../boards/BoardDeletionPrompt";
 import { BoardTile } from "./BoardTile";
+import { BoardSortMenu } from "./BoardSortMenu";
+import { compareWorkspaceItems, type WorkspaceSort } from "./workspaceSort";
 import { samples } from "./examples";
 
 function BoardIllustration() {
@@ -58,13 +61,14 @@ function BoardIllustration() {
 }
 
 type Props = {
-  boards: KanbanBoard[];
+  boards: DiscoveredBoard[];
   recent: KanbanBoard[];
   pubkey?: string;
   loading: boolean;
   view: "overview" | "owned" | "recent";
   create(): void;
   connect(): void;
+  deleteBoard(board: KanbanBoard): Promise<void>;
 };
 export function Dashboard({
   boards,
@@ -74,39 +78,41 @@ export function Dashboard({
   view,
   create,
   connect,
+  deleteBoard,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
-  const visible = (
-    view === "recent"
-      ? recent
-      : view === "owned"
-        ? boards.filter((b) => b.pubkey === pubkey)
-        : boards
-  ).filter(
-    (b) =>
-      (b.title + " " + b.description)
-        .toLowerCase()
-        .includes(query.toLowerCase()) &&
-      (filter === "all" || b.isPrivate === (filter === "private")),
-  );
+  const [sort, setSort] = useState<WorkspaceSort>("edited");
+  const [deleting, setDeleting] = useState<KanbanBoard | null>(null);
+  const navigate = useNavigate();
   const overview = view === "overview";
   const displaySamples = !pubkey && overview;
+  const keyword = query.trim().toLowerCase();
+  const address = searchBoardPath(query);
+  const listed: DiscoveredBoard[] = view === "recent"
+    ? recent
+    : view === "owned"
+      ? boards.filter((board) => board.pubkey === pubkey)
+      : boards;
+  const source: { board: DiscoveredBoard; index?: number }[] = displaySamples
+    ? samples
+    : listed.map((board) => ({ board, index: undefined }));
+  const visible = source
+    .filter(({ board }) =>
+      (board.title + " " + board.description).toLowerCase().includes(keyword),
+    )
+    .sort(({ board: a }, { board: b }) => compareWorkspaceItems(sort, a, b));
   return (
-    <div className="page dashboard">
+    <div className={"page dashboard" + (overview ? " dashboard-overview" : "")}>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">
-            <i /> WORKSPACE
-          </div>
-          <h1>
+          <h1 className="workspace-title">
             {overview
               ? "Workspace overview"
               : view === "recent"
                 ? "Recently opened"
                 : "My boards"}
           </h1>
-          <p>
+          <p className="workspace-description">
             {overview
               ? "Your projects, boards, and tasks in one place."
               : view === "recent"
@@ -114,12 +120,35 @@ export function Dashboard({
                 : "Boards created with your Nostr identity."}
           </p>
         </div>
-        <button className="button primary" onClick={create}>
-          <Plus size={17} />
-          Create board
-        </button>
       </div>
-      {displaySamples && (
+      <div className="dashboard-controls">
+        <form
+          className="dashboard-search"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (address) navigate(address);
+          }}
+        >
+          <div className="search-field workspace-control workspace-search-field">
+            <Search size={18} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search boards"
+              placeholder="Search boards…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+        </form>
+        <BoardSortMenu value={sort} onChange={setSort} />
+        {address && (
+          <Link className="dashboard-search-address" to={address}>
+            Open board address <ArrowUpRight size={15} aria-hidden="true" />
+          </Link>
+        )}
+      </div>
+      {displaySamples && !keyword && (
         <section className="hero">
           <div className="hero-copy">
             <div className="hero-kicker">
@@ -142,120 +171,77 @@ export function Dashboard({
           <BoardIllustration />
         </section>
       )}
-      {overview && pubkey && (
-        <div className="stat-grid">
-          {[
-            {
-              title: "My boards",
-              value: boards.filter((b) => b.pubkey === pubkey).length,
-              to: "/boards",
-              Icon: FolderKanban,
-            },
-            {
-              title: "Shared boards",
-              value: boards.filter((b) => b.pubkey !== pubkey).length,
-              to: "/shared",
-              Icon: Layers,
-            },
-            {
-              title: "Recently opened",
-              value: recent.length,
-              to: "/recent",
-              Icon: Aperture,
-            },
-          ].map(({ title, value, to, Icon }) => (
-            <Link key={to} to={to}>
-              <Icon />
-              <b>{value}</b>
-              <span>{title}</span>
-            </Link>
-          ))}
-        </div>
-      )}
-      {displaySamples ? (
-        <section>
-          <div className="section-heading">
-            <div>
-              <h2>Explore sample boards</h2>
+      <section className="dashboard-boards">
+        <div className="section-heading">
+          <div>
+            <h2>
+              {displaySamples
+                ? "Explore sample boards"
+                : overview
+                  ? "All boards"
+                  : "Boards"}
+            </h2>
+            {displaySamples && !keyword && (
               <p>Open a read-only board to see how a project fits together.</p>
-            </div>
+            )}
           </div>
+        </div>
+        {visible.length ? (
           <div className="board-grid">
-            {samples.map((s) => (
+            {visible.map(({ board, index }) => (
               <BoardTile
-                key={s.board.id}
-                board={s.board}
-                sample={s.index}
-                index={s.index}
+                key={board.pubkey + board.id + board.isPrivate}
+                board={board}
+                sample={index}
+                onDelete={
+                  index === undefined && pubkey === board.pubkey
+                    ? () => setDeleting(board)
+                    : undefined
+                }
               />
             ))}
           </div>
-        </section>
-      ) : (
-        <section>
-          <div className="section-heading">
-            <h2>
-              {overview ? "All boards" : "Boards"}{" "}
-              <span className="count">{visible.length}</span>
-            </h2>
-            <div className="toolbar">
-              <label className="search-field">
-                <Search size={16} />
-                <input
-                  aria-label="Search boards"
-                  placeholder="Find a board…"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </label>
-              <label className="filter">
-                <ListFilter size={16} />
-                <select
-                  aria-label="Board visibility"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                >
-                  <option value="all">All visibility</option>
-                  <option value="public">Public</option>
-                  <option value="private">Private</option>
-                </select>
-              </label>
-            </div>
+        ) : !address && (
+          <div className="empty">
+            <FolderKanban />
+            <h3>
+              {loading && !displaySamples
+                ? "Checking relays…"
+                : keyword
+                  ? displaySamples
+                    ? "No matching sample boards"
+                    : "No matching boards"
+                  : pubkey
+                    ? view === "recent"
+                      ? "No recently opened boards"
+                      : "No boards to show"
+                    : "Sign in to see your boards"}
+            </h3>
+            {!loading && !keyword && !pubkey && !displaySamples && (
+              <button className="button" onClick={connect}>
+                <Globe />
+                Connect identity
+              </button>
+            )}
           </div>
-          {visible.length ? (
-            <div className="board-grid">
-              {visible.map((board, index) => (
-                <BoardTile
-                  key={board.pubkey + board.id + board.isPrivate}
-                  board={board}
-                  index={index}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="empty">
-              <FolderKanban />
-              <h3>
-                {loading
-                  ? "Checking relays…"
-                  : query
-                    ? "No matching boards"
-                    : pubkey
-                      ? view === "recent"
-                        ? "No recently opened boards"
-                        : "No boards to show"
-                      : "Sign in to see your boards"}
-              </h3>
-              {!loading && !query && (
-                <button className="button" onClick={pubkey ? create : connect}>
-                  {pubkey ? <Plus /> : <Globe />}
-                  {pubkey ? "Create board" : "Connect identity"}
-                </button>
-              )}
-            </div>
-          )}
-        </section>
+        )}
+      </section>
+      {deleting && (
+        <BoardDeleteDialog
+          title={deleting.title || "Untitled board"}
+          onDelete={() => deleteBoard(deleting)}
+          onClose={() => setDeleting(null)}
+        />
       )}
+      <button
+        className="button primary create-board-fab"
+        type="button"
+        aria-label="Create board"
+        title="Create board"
+        onClick={create}
+      >
+        <Plus size={24} aria-hidden="true" />
+      </button>
     </div>
   );
 }

@@ -8,7 +8,7 @@ import {
   encryptWithViewKey,
   type BoardDraft,
 } from "@formstr/kanban-sdk";
-import { boardFilters, createClient } from "../src/services/kanban";
+import { boardFilters, createClient, probeRelay } from "../src/services/kanban";
 
 let relay: TestRelay;
 let owner: LocalSigner;
@@ -40,6 +40,12 @@ afterEach(async () => {
   for (const sdk of upstream.splice(0)) sdk.dispose();
   await relay.close();
   for (const identity of [owner, editor, viewer]) identity.dispose();
+});
+
+it("probes a relay with a public read and reports rejected reads", async () => {
+  await expect(probeRelay(relay.url)).resolves.toBeUndefined();
+  relay.rejectReads = true;
+  await expect(probeRelay(relay.url)).rejects.toThrow("No relay completed the request");
 });
 
 it("reads and edits Super App SDK boards in both directions, preserving coordinates, tags and ranks", async () => {
@@ -336,4 +342,257 @@ it("keeps public discovery usable with a signing-only identity and requires self
     service.sdk.createBoard({ ...draft, private: true }),
   ).rejects.toThrow("NIP-44");
   expect(relay.events.length).toBe(before);
+});
+
+it("streams boards and cards before EOSE and reconciles later revisions and deletions", async () => {
+  const writer = client(owner);
+  const original = await writer.sdk.createBoard(draft);
+  const card = await writer.sdk.createCard(original, {
+    title: "Open quickly",
+    status: "To Do",
+  });
+  const updated = await writer.sdk.updateBoard(original, {
+    title: "Latest board",
+  });
+  const update = relay.events.find((event) => event.id === updated.eventId)!;
+  relay.events = relay.events.filter((event) => event.id !== updated.eventId);
+  const slow = new TestRelay();
+  await once(slow.server, "listening");
+  const releases: (() => void)[] = [];
+  slow.holdSnapshot = (send) => releases.push(send);
+  slow.insert(update);
+  const reader = createClient([relay.url, slow.url]);
+  try {
+    const address = boardCoordinate(original);
+    const fastReleases: (() => void)[] = [];
+    relay.holdSnapshot = (send) => fastReleases.push(send);
+    const boardChanged = vi.fn();
+    const listChanged = vi.fn();
+    const readFailed = vi.fn();
+    reader.observe(async (sdk) => {
+      const board = await sdk.fetchBoardByCoordinate(address);
+      return board && { title: board.title, cards: await sdk.fetchCards(board) };
+    })(boardChanged, readFailed);
+    reader.observeBoards(await owner.getPublicKey())(listChanged, readFailed);
+    const hasSubscription = (kind: number) =>
+      [...relay.subscriptions.values()].some((subscriptions) =>
+        [...subscriptions.values()].some((filters) =>
+          filters.some((filter) => filter.kinds?.includes(kind)),
+        ),
+      );
+    await vi.waitFor(() => expect(fastReleases.length).toBeGreaterThanOrEqual(4));
+    relay.insert(relay.events.find((event) => event.id === original.eventId)!);
+    await vi.waitFor(() => {
+      expect(boardChanged).toHaveBeenLastCalledWith({
+        data: { title: draft.title, cards: [] }, loading: true, error: "",
+      });
+      expect(listChanged).toHaveBeenLastCalledWith({
+        data: [expect.objectContaining({ title: draft.title })], loading: true, error: "",
+      });
+      expect(hasSubscription(30302)).toBe(true);
+    });
+    relay.insert(relay.events.find((event) => event.id === card.eventId)!);
+    await vi.waitFor(() =>
+      expect(boardChanged).toHaveBeenLastCalledWith({
+        data: { title: draft.title, cards: [expect.objectContaining({ id: card.id })] },
+        loading: true,
+        error: "",
+      }),
+    );
+    relay.holdSnapshot = undefined;
+    fastReleases.splice(0).forEach((release) => release());
+    slow.holdSnapshot = undefined;
+    releases.splice(0).forEach((release) => release());
+    await vi.waitFor(() =>
+      expect(boardChanged).toHaveBeenLastCalledWith({
+        data: { title: "Latest board", cards: [expect.objectContaining({ id: card.id })] },
+        loading: false,
+        error: "",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(listChanged).toHaveBeenLastCalledWith({
+        data: [
+          expect.objectContaining({
+            title: "Latest board",
+            createdAt: updated.createdAt,
+            firstKnownAt: original.createdAt,
+          }),
+        ],
+        loading: false,
+        error: "",
+      }),
+    );
+    await writer.sdk.deleteCard(card);
+    await vi.waitFor(() =>
+      expect(boardChanged).toHaveBeenLastCalledWith({
+        data: { title: "Latest board", cards: [] }, loading: false, error: "",
+      }),
+    );
+    expect(readFailed).not.toHaveBeenCalled();
+  } finally {
+    reader.dispose();
+    await slow.close();
+  }
+}, 4000);
+
+it("streams assignments as cards and boards arrive before relay completion", async () => {
+  const writer = client(owner);
+  const pubkey = await editor.getPublicKey();
+  const first = await writer.sdk.createBoard(draft);
+  const second = await writer.sdk.createBoard({ ...draft, title: "Planning" });
+  const early = await writer.sdk.createCard(first, {
+    title: "First assignment",
+    status: "To Do",
+    assignees: [pubkey],
+  });
+  const later = await writer.sdk.createCard(second, {
+    title: "Later assignment",
+    status: "To Do",
+    assignees: [pubkey],
+  });
+  const unassigned = await writer.sdk.createCard(second, {
+    title: "Unassigned",
+    status: "To Do",
+  });
+  const revised = await writer.sdk.updateCard(first, early, { title: "Updated assignment" });
+
+  relay.holdSnapshot = () => {};
+  const reader = client(editor);
+  let boards = [first];
+  const snapshots = vi.fn();
+  const failed = vi.fn();
+  const stream = reader.observeTasks(pubkey, () => boards)(snapshots, failed);
+  const subscribingTo = (board: typeof first) =>
+    [...relay.subscriptions.values()].some((subscriptions) =>
+      [...subscriptions.values()].some((filters) =>
+        filters.some((filter) => filter["#a"]?.includes(boardCoordinate(board))),
+      ),
+    );
+  const send = (eventId: string) =>
+    relay.insert(relay.events.find((event) => event.id === eventId)!);
+  const task = (id: string) =>
+    expect.objectContaining({ card: expect.objectContaining({ id }) });
+
+  try {
+    await vi.waitFor(() => expect(subscribingTo(first)).toBe(true));
+    send(early.eventId);
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: [task(early.id)],
+        loading: true,
+        error: "",
+      }),
+    );
+    boards = [first, second];
+    stream.refresh(false);
+    await vi.waitFor(() => expect(subscribingTo(second)).toBe(true));
+    send(unassigned.eventId);
+    send(later.eventId);
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: expect.arrayContaining([task(early.id), task(later.id)]),
+        loading: true,
+        error: "",
+      }),
+    );
+    expect(snapshots.mock.lastCall?.[0].data).toHaveLength(2);
+
+    send(revised.eventId);
+    await vi.waitFor(() =>
+      expect(snapshots.mock.lastCall?.[0].data).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            card: expect.objectContaining({
+              eventId: revised.eventId,
+              createdAt: revised.createdAt,
+              firstKnownAt: early.createdAt,
+            }),
+          }),
+        ]),
+      ),
+    );
+
+    boards = [second];
+    stream.refresh(false);
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: [task(later.id)],
+        loading: true,
+        error: "",
+      }),
+    );
+    expect(failed).not.toHaveBeenCalled();
+  } finally {
+    stream.stop();
+  }
+});
+
+it("refreshes an open relay subscription and retrieves boards missed by the live feed", async () => {
+  const writer = client(owner);
+  const pubkey = await editor.getPublicKey();
+  const existing = await writer.sdk.createBoard({ ...draft, maintainers: [pubkey] });
+  const missed = await writer.sdk.createBoard({
+    ...draft,
+    title: "Missed board",
+    maintainers: [pubkey],
+  });
+  const index = relay.events.findIndex((event) => event.id === missed.eventId);
+  expect(index).toBeGreaterThanOrEqual(0);
+  const [storedEvent] = relay.events.splice(index, 1);
+  const snapshots = vi.fn();
+  const reader = client(editor);
+  const stream = reader.observeBoards(pubkey)(snapshots, vi.fn());
+  const board = (id: string) => expect.objectContaining({ id });
+
+  try {
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: [board(existing.id)],
+        loading: false,
+        error: "",
+      }),
+    );
+    relay.events.push(storedEvent);
+    stream.refresh();
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: expect.arrayContaining([board(existing.id), board(missed.id)]),
+        loading: false,
+        error: "",
+      }),
+    );
+  } finally {
+    stream.stop();
+  }
+});
+
+it("removes a streamed shared board when the current version revokes access", async () => {
+  const writer = client(owner);
+  const pubkey = await editor.getPublicKey();
+  const board = await writer.sdk.createBoard({ ...draft, maintainers: [pubkey] });
+  const reader = client(editor);
+  const snapshots = vi.fn();
+  const failure = vi.fn();
+  const stream = reader.observeBoards(pubkey)(snapshots, failure);
+  try {
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: [expect.objectContaining({ id: board.id })],
+        loading: false,
+        error: "",
+      }),
+    );
+    await writer.sdk.updateBoard(board, { maintainers: [] });
+    await vi.waitFor(() =>
+      expect(snapshots).toHaveBeenLastCalledWith({
+        data: [],
+        loading: false,
+        error: "",
+      }),
+    );
+    expect(failure).not.toHaveBeenCalled();
+  } finally {
+    stream.stop();
+  }
 });

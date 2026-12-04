@@ -6,6 +6,7 @@ import {
   boardPath,
   coordinate,
   readAddress,
+  searchBoardPath,
 } from "../src/utils/addresses";
 
 describe("board links", () => {
@@ -39,5 +40,17 @@ describe("board links", () => {
         }),
       ),
     ).toBeNull();
+  });
+  it("accepts pasted board links, Nostr addresses and raw coordinates in search", () => {
+    const board = { ...samples[0].board, relayHint: "wss://relay.example" };
+    const path = boardPath(board);
+    const naddr = path.split("/").at(-1)!;
+    expect(searchBoardPath("  nostr:" + naddr + "  ")).toBe(path);
+    expect(searchBoardPath("https://example.org" + path)).toBe(path);
+    expect(searchBoardPath("https://example.org/kanban/" + naddr)).toBe(path);
+    expect(searchBoardPath(coordinate(board))).toBe(
+      "/boards/" + encodeURIComponent(coordinate(board)),
+    );
+    expect(searchBoardPath("sprint planning")).toBeNull();
   });
 });

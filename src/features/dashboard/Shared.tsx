@@ -1,37 +1,41 @@
 import { useCallback, useEffect, useState } from "react";
-import { Inbox, RefreshCw } from "lucide-react";
+import { Inbox, RefreshCw, Search } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import type { BoardInvitation, KanbanBoard } from "@formstr/kanban-sdk";
-import { accountFilters } from "../../services/kanban";
+import type { BoardInvitation } from "@formstr/kanban-sdk";
+import { accountFilters, type DiscoveredBoard } from "../../services/kanban";
 import { useResource } from "../../app/useResource";
 import type { Client } from "../../app/types";
-import { shortKey } from "../../utils/addresses";
+import { PersonAvatar, PersonName } from "../../components/NostrProfile";
 import { BoardTile } from "./BoardTile";
+import { BoardSortMenu } from "./BoardSortMenu";
+import { compareWorkspaceItems, type WorkspaceSort } from "./workspaceSort";
 
 export function Shared({
   pubkey,
   client,
   boards,
+  boardsLoading,
   refresh,
 }: {
   pubkey: string | null;
   client: Client;
-  boards: KanbanBoard[];
+  boards: DiscoveredBoard[];
+  boardsLoading: boolean;
   refresh(): Promise<void>;
 }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState("");
   const [fault, setFault] = useState("");
-  const load = useCallback(
-    async () =>
-      pubkey
-        ? {
-            invites: await client.sdk.fetchInvitations(),
-            notices: await client.sdk.fetchRemovalNotices(),
-          }
-        : { invites: [], notices: [] },
-    [pubkey, client],
-  );
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<WorkspaceSort>("edited");
+  const load = useCallback(async () => {
+    if (!pubkey) return { invites: [], notices: [] };
+    const [invites, notices] = await Promise.all([
+      client.sdk.fetchInvitations(),
+      client.sdk.fetchRemovalNotices(),
+    ]);
+    return { invites, notices };
+  }, [pubkey, client]);
   const inbox = useResource(load, { invites: [], notices: [] });
   useEffect(
     () =>
@@ -55,28 +59,64 @@ export function Shared({
     }
   }
   const shared = boards.filter((b) => b.pubkey !== pubkey);
+  const term = query.trim().toLowerCase();
+  const visible = shared
+    .filter((board) =>
+      [board.title, board.description].some((value) =>
+        value.toLowerCase().includes(term),
+      ),
+    )
+    .sort((a, b) => compareWorkspaceItems(sort, a, b));
   return (
-    <div className="page">
+    <div className="page shared-page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">
-            <i /> WORKSPACE
-          </div>
-          <h1>Shared boards</h1>
-          <p>Projects you collaborate on and invitations from board owners.</p>
+          <h1 className="workspace-title">Shared boards</h1>
+          <p className="workspace-description">Projects you collaborate on and invitations from board owners.</p>
         </div>
       </div>
-      <div className="section-heading">
-        <h2>Invitations</h2>
+      <div className="dashboard-controls">
+        <label className="search-field workspace-control workspace-search-field">
+          <Search size={19} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Search shared boards"
+            placeholder="Search shared boards..."
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <BoardSortMenu value={sort} onChange={setSort} />
         {pubkey && (
           <button
-            className="icon"
-            aria-label="Refresh invitations"
-            onClick={inbox.refresh}
+            type="button"
+            className="workspace-control workspace-refresh"
+            onClick={() => void Promise.all([refresh(), inbox.refresh()])}
           >
-            <RefreshCw size={17} />
+            <RefreshCw size={16} aria-hidden="true" />
+            Refresh
           </button>
         )}
+      </div>
+      <div className="section-heading">
+        <h2>Shared with me</h2>
+      </div>
+      {visible.length > 0 && (
+        <div className="board-grid">
+          {visible.map((board) => (
+            <BoardTile key={board.pubkey + board.id + board.isPrivate} board={board} />
+          ))}
+        </div>
+      )}
+      {pubkey && boardsLoading ? (
+        <p className="shared-status muted" role="status">Loading shared boards…</p>
+      ) : visible.length === 0 && (
+        <p className="muted">
+          {term ? "No shared boards match your search." : "Boards shared with you will appear here."}
+        </p>
+      )}
+      <div className="section-heading">
+        <h2>Invitations</h2>
       </div>
       {inbox.error || fault ? (
         <p role="alert" className="error">
@@ -84,15 +124,15 @@ export function Shared({
         </p>
       ) : null}
       {inbox.data.invites.map((invite) => (
-        <article key={invite.wrapId} className="list-row">
-          <Inbox />
-          <div>
+        <article key={invite.wrapId} className="list-row shared-invite">
+          <PersonAvatar pubkey={invite.inviterPubkey} />
+          <div className="shared-invite-copy">
             <strong>
               Board {invite.coordinate.split(":").slice(2).join(":")}
             </strong>
             {invite.message && <p>{invite.message}</p>}
             <p>
-              From {shortKey(invite.inviterPubkey)} ·{" "}
+              From <PersonName pubkey={invite.inviterPubkey} /> ·{" "}
               {invite.role === "maintainer" ? "Editor" : "Viewer"}
             </p>
           </div>
@@ -114,9 +154,9 @@ export function Shared({
           </div>
         </article>
       ))}
-      {!inbox.data.invites.length && (
-        <div className="info-row">
-          <Inbox size={18} />
+      {(inbox.loading || !inbox.data.invites.length) && (
+        <div className="info-row shared-inbox-state" role="status">
+          <Inbox size={18} aria-hidden="true" />
           {inbox.loading ? (
             "Checking invitations…"
           ) : pubkey ? (
@@ -128,28 +168,7 @@ export function Shared({
       )}
       {inbox.data.notices.length > 0 && (
         <p className="info-row">
-          Owners have issued {inbox.data.notices.length} membership removal
-          notice(s) for your account.
-        </p>
-      )}
-      <div className="section-heading">
-        <h2>
-          Shared with me <span className="count">{shared.length}</span>
-        </h2>
-      </div>
-      {shared.length ? (
-        <div className="board-grid">
-          {shared.map((b, i) => (
-            <BoardTile
-              key={b.pubkey + b.id + b.isPrivate}
-              board={b}
-              index={i}
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="muted">
-          Shared boards appear here when a board owner adds you.
+          Board owners have removed you from shared boards.
         </p>
       )}
     </div>

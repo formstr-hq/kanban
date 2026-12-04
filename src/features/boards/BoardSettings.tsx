@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import type { Column } from "@formstr/kanban-sdk";
 import { moveColumn, sortedColumns, statusFor } from "./columns";
 import { saveBoardSettings } from "./saveColumns";
+import { BoardDeletionPrompt } from "./BoardDeletionPrompt";
 import { BoardDialog, Fault, useAction, type BoardViewProps } from "./shared";
 
 export function BoardSettings({
@@ -152,30 +153,12 @@ export function BoardSettings({
               : "")}
         </Fault>
         {deleting ? (
-          <div className="kb-confirm">
-            <p>
-              Delete “{board.title}” from the relays? Other clients may retain
-              copies.
-            </p>
-            <div className="kb-actions">
-              <button
-                type="button"
-                className="kb-btn"
-                disabled={busy}
-                onClick={() => setDeleting(false)}
-              >
-                Keep board
-              </button>
-              <button
-                type="button"
-                className="kb-btn kb-danger"
-                disabled={busy}
-                onClick={() => void run(removeBoard)}
-              >
-                Confirm deletion
-              </button>
-            </div>
-          </div>
+          <BoardDeletionPrompt
+            title={board.title}
+            busy={busy}
+            onCancel={() => setDeleting(false)}
+            onConfirm={() => void run(removeBoard)}
+          />
         ) : (
           <div className="kb-dialog-foot">
             <button

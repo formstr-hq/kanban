@@ -19,7 +19,7 @@ import {
 import { SuiteDesk, type SuiteDeskHandle } from "@formstr/common-ui";
 import {
   CheckSquare,
-  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock3,
   Columns3,
@@ -27,28 +27,34 @@ import {
   Grid2X2,
   Grid3X3,
   Menu,
-  Moon,
-  PanelLeft,
-  Radio,
-  Search as SearchIcon,
-  Settings2,
-  Sun,
+  Palette as PaletteIcon,
+  Settings as SettingsIcon,
   Users,
   X,
 } from "lucide-react";
 import type { KanbanBoard } from "@formstr/kanban-sdk";
-import { accountFilters, createClient } from "../services/kanban";
-import { useResource } from "./useResource";
+import { createClient } from "../services/kanban";
+import { useRelayRead } from "./useRelayRead";
 const BoardRoute = lazy(() =>
   import("./BoardRoute").then((module) => ({ default: module.BoardRoute })),
 );
 import { AuthProvider, LoginPage, useAuth, useProfile } from "../features/auth";
+import {
+  ProfileContext,
+  createProfileDirectory,
+} from "../features/auth/useProfile";
+import { ProfileAvatar, profileName } from "../components/NostrProfile";
+import type { Client } from "./types";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { CreateBoard } from "../features/dashboard/CreateBoard";
 import { Shared } from "../features/dashboard/Shared";
 import { Tasks } from "../features/dashboard/Tasks";
 import { Settings } from "../features/settings/Settings";
 import { Search } from "../components/Search";
+import { Modal } from "../components/Modal";
+import { FormstrLogo } from "../components/FormstrLogo";
+import { ThemePicker } from "../features/settings/ThemePicker";
+import { useTheme } from "../utils/theme";
 import { boardPath, coordinate } from "../utils/addresses";
 import {
   initialRelays,
@@ -65,33 +71,49 @@ const navigation = [
 ];
 function Brand() {
   return (
-    <Link to="/" className="brand">
-      <img src="/mark.svg" alt="" />
-      <span>
-        Kanban <small>by Formstr</small>
-      </span>
+    <Link to="/" className="brand" aria-label="Kanban by Formstr">
+      <FormstrLogo />
+      <FormstrLogo compact />
+      <span>Kanban</span>
     </Link>
   );
 }
 
-function Workspace({
-  relays,
-  setRelays,
-  theme,
-  toggleTheme,
-}: {
+type WorkspaceProps = {
   relays: string[];
-  setRelays(r: string[]): void;
-  theme: string;
-  toggleTheme(): void;
-}) {
-  const auth = useAuth();
-  const pubkey = auth.signer ? (auth.account?.pubkey ?? null) : null;
+  setRelays(relays: string[]): void;
+  appearance: ReturnType<typeof useTheme>;
+};
+
+function Workspace(props: WorkspaceProps) {
+  const { signer } = useAuth();
   const client = useMemo(
-    () => createClient(relays, auth.signer ?? undefined),
-    [relays, auth.signer],
+    () => createClient(props.relays, signer ?? undefined),
+    [props.relays, signer],
+  );
+  const profiles = useMemo(
+    () => createProfileDirectory(props.relays),
+    [props.relays],
   );
   useEffect(() => () => client.dispose(), [client]);
+  useEffect(() => () => profiles.dispose(), [profiles]);
+  return (
+    <ProfileContext.Provider value={profiles}>
+      <WorkspaceLayout {...props} client={client} />
+    </ProfileContext.Provider>
+  );
+}
+
+function WorkspaceLayout({
+  relays,
+  setRelays,
+  appearance,
+  client,
+}: WorkspaceProps & { client: Client }) {
+  const auth = useAuth();
+  const pubkey = auth.signer ? (auth.account?.pubkey ?? null) : null;
+  const { theme, setTheme, dark } = appearance;
+  const [chooseTheme, setChooseTheme] = useState(false);
   const [search, setSearch] = useState(false);
   const [creating, setCreating] = useState(false);
   const [mobile, setMobile] = useState(false);
@@ -102,15 +124,20 @@ function Workspace({
   const navigate = useNavigate();
   const desk = useRef<SuiteDeskHandle>(null);
   const profileMenu = useRef<HTMLDivElement>(null);
-  const profile = useProfile(auth.account?.pubkey, relays);
-  const name =
-    profile.name ||
-    (auth.account ? auth.account.npub.slice(0, 12) + "…" : "Connect identity");
-  const load = useCallback(
-    () => (pubkey ? client.discover(pubkey) : Promise.resolve([])),
+  const profile = useProfile(auth.account?.pubkey);
+  const name = auth.account
+    ? profileName(auth.account.pubkey, profile)
+    : "Connect identity";
+  const observeLibrary = useMemo(
+    () => (pubkey ? client.observeBoards(pubkey) : null),
     [pubkey, client],
   );
-  const library = useResource(load, []);
+  const library = useRelayRead(observeLibrary, []);
+  const [deletedEvents, setDeletedEvents] = useState(new Set<string>());
+  const workspaceBoards = useMemo(
+    () => library.data.filter(({ eventId }) => !deletedEvents.has(eventId)),
+    [library.data, deletedEvents],
+  );
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     const saved = pubkey ? readPreference<unknown>("recent:" + pubkey, []) : [];
     return Array.isArray(saved)
@@ -148,57 +175,47 @@ function Workspace({
   const byId = new Map(
     Object.values(visited)
       .filter((b) => !b.isPrivate)
-      .concat(library.data)
+      .concat(workspaceBoards)
       .map((b) => [coordinate(b), b]),
   );
   const missingPublic = JSON.stringify(
     recentIds.filter(
       (id) =>
         id.startsWith("30301:") &&
-        !library.data.some((b) => coordinate(b) === id),
+        !workspaceBoards.some((b) => coordinate(b) === id),
     ),
   );
-  const resolveRecent = useCallback(async () => {
-    if (pathname !== "/recent") return [];
+  const observeRecent = useMemo(() => {
+    if (pathname !== "/recent") return null;
     const addresses: string[] = JSON.parse(missingPublic);
-    const records = await Promise.all(
-      addresses.map((id) => client.sdk.fetchBoardByCoordinate(id)),
-    );
-    return records.filter((board): board is KanbanBoard => !!board);
+    return client.observe(async (reader) => {
+      const records = await Promise.all(
+        addresses.map((id) => reader.fetchBoardByCoordinate(id)),
+      );
+      return records.filter((board): board is KanbanBoard => !!board);
+    });
   }, [client, pathname, missingPublic]);
-  const history = useResource(resolveRecent, []);
+  const history = useRelayRead(observeRecent, []);
   const recentById =
     pathname === "/recent"
       ? new Map(
-          [...history.data, ...library.data].map((b) => [coordinate(b), b]),
+          [...history.data, ...workspaceBoards].map((b) => [coordinate(b), b]),
         )
       : byId;
   const recent = recentIds.flatMap((id) => recentById.get(id) || []);
-  // A removal no longer matches a #p query. Watch known shared boards by owner
-  // and identifier so revocations, deletions and encrypted rotations trigger discovery.
-  const sharedFilters = JSON.stringify(
-    library.data
-      .filter((board) => board.pubkey !== pubkey)
-      .flatMap((board) => [
-        {
-          kinds: [board.isPrivate ? 32301 : 30301],
-          authors: [board.pubkey],
-          "#d": [board.id],
-        },
-        { kinds: [5], authors: [board.pubkey] },
-      ]),
-  );
-  useEffect(
-    () => client.watch(JSON.parse(sharedFilters), library.refresh),
-    [client, sharedFilters, library.refresh],
-  );
-  useEffect(
-    () =>
-      pubkey
-        ? client.watch(accountFilters(pubkey), library.refresh)
-        : undefined,
-    [client, pubkey, library.refresh],
-  );
+  async function deleteBoard(board: KanbanBoard) {
+    if (!pubkey || board.pubkey !== pubkey)
+      throw new Error("Only the board owner can delete it.");
+    await client.sdk.deleteBoard(board);
+    setDeletedEvents((previous) => new Set(previous).add(board.eventId));
+    const id = coordinate(board);
+    setRecentIds((previous) => {
+      const next = previous.filter((item) => item !== id);
+      savePreference("recent:" + pubkey, next.filter((item) => item.startsWith("30301:")));
+      return next;
+    });
+    void library.refresh();
+  }
   useEffect(() => {
     const timer = setInterval(
       () => setConnections(new Map(client.status())),
@@ -210,7 +227,7 @@ function Workspace({
     function keys(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSearch((v) => !v);
+        setSearch((open) => !open && !document.querySelector("dialog[open]"));
       }
       if (e.key === "Escape") {
         setMobile(false);
@@ -218,7 +235,8 @@ function Workspace({
       }
     }
     const outside = (event: PointerEvent) => {
-      if (!profileMenu.current?.contains(event.target as Node))
+      const target = event.target as Node;
+      if (!profileMenu.current?.contains(target))
         setProfileOpen(false);
     };
     window.addEventListener("keydown", keys);
@@ -250,9 +268,11 @@ function Workspace({
       : pathname.startsWith("/boards/")
         ? "Board"
         : "Workspace");
-  const connected = relays.filter((url) =>
-    connections.get(new URL(url).href),
-  ).length;
+  const relayConnections = relays.map((url) => ({
+    url,
+    online: connections.get(new URL(url).href) === true,
+  }));
+  const connected = relayConnections.filter(({ online }) => online).length;
   return (
     <div
       className={
@@ -269,6 +289,20 @@ function Workspace({
         />
       )}
       <aside className="sidebar">
+        <button
+          type="button"
+          className="icon sidebar-toggle desktop-only"
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-controls="workspace-sidebar-navigation"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((value) => !value)}
+        >
+          {collapsed ? (
+            <ChevronRight size={14} aria-hidden="true" />
+          ) : (
+            <ChevronLeft size={14} aria-hidden="true" />
+          )}
+        </button>
         <div className="brand-row">
           <Brand />
           <button
@@ -279,12 +313,7 @@ function Workspace({
             <X />
           </button>
         </div>
-        <div className="side-inner">
-          <button className="side-search" onClick={() => setSearch(true)}>
-            <SearchIcon size={17} />
-            <span>Search</span>
-            <kbd>⌘ K</kbd>
-          </button>
+        <div className="side-inner" id="workspace-sidebar-navigation">
           <div className="nav-label">Workspace</div>
           <nav aria-label="Workspace">
             {navigation.map(({ path, label, Icon }) => (
@@ -302,9 +331,20 @@ function Workspace({
           </nav>
           <div className="nav-label">Preferences</div>
           <NavLink className="nav-item" title="Settings" to="/settings">
-            <Settings2 size={18} />
+            <SettingsIcon size={18} aria-hidden="true" />
             <span>Settings</span>
           </NavLink>
+          <button
+            className="nav-item"
+            type="button"
+            title="Change theme"
+            aria-label="Change theme"
+            aria-haspopup="dialog"
+            onClick={() => setChooseTheme(true)}
+          >
+            <PaletteIcon size={18} aria-hidden="true" />
+            <span>Theme</span>
+          </button>
           <button
             className="nav-item"
             title="Formstr apps"
@@ -314,59 +354,10 @@ function Workspace({
             <span>Formstr apps</span>
           </button>
         </div>
-        <div className="side-bottom">
-          <Link className="relay-link" to="/settings/relays">
-            <Radio size={16} />
-            <span>Relay connections</span>
-            <i className={connected ? "online" : ""} />
-          </Link>
-          <div className="profile-wrap" ref={profileMenu}>
-            <button
-              className="profile"
-              onClick={() =>
-                auth.account ? setProfileOpen((v) => !v) : connect()
-              }
-              aria-expanded={auth.account ? profileOpen : undefined}
-            >
-              <span className="avatar">
-                {auth.account ? (
-                  name.slice(0, 1).toUpperCase()
-                ) : (
-                  <Fingerprint />
-                )}
-              </span>
-              <span>
-                <strong>{name}</strong>
-                <small>
-                  {auth.signer
-                    ? "Nostr identity"
-                    : auth.account
-                      ? "Account locked"
-                      : "Nostr account"}
-                </small>
-              </span>
-              <ChevronDown size={15} />
-            </button>
-            {profileOpen && (
-              <div className="profile-menu">
-                <Link to="/settings">View profile</Link>
-                <Link to="/login">Switch account</Link>
-                <button onClick={() => void auth.logout()}>Sign out</button>
-              </div>
-            )}
-          </div>
-        </div>
       </aside>
       <div className="main-pane">
         <header className="topbar">
           <div className="breadcrumb">
-            <button
-              className="icon desktop-only"
-              aria-label="Toggle sidebar"
-              onClick={() => setCollapsed((v) => !v)}
-            >
-              <PanelLeft size={18} />
-            </button>
             <button
               className="icon mobile-only"
               aria-label="Open navigation"
@@ -374,29 +365,58 @@ function Workspace({
             >
               <Menu size={19} />
             </button>
-            <i />
-            <span>Workspace</span>
-            <ChevronRight size={13} />
+            <span className="desktop-only">Workspace</span>
+            <ChevronRight className="desktop-only" size={13} aria-hidden="true" />
             <strong>{current}</strong>
           </div>
-          <div className="row">
-            <Link className="status-pill" to="/settings/relays">
-              <i className={connected ? "online" : ""} />
-              {connected
-                ? connected + " online"
-                : connections.size
-                  ? "Offline"
-                  : "Relays idle"}
-            </Link>
-            <button
-              className="icon"
-              onClick={toggleTheme}
-              aria-label={
-                "Use " + (theme === "dark" ? "light" : "dark") + " theme"
-              }
+          <div className="header-actions">
+            <Link
+              className="status-pill"
+              to="/settings/relays"
+              aria-label={`Relay connections, ${connected} of ${relays.length} online`}
             >
-              {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-            </button>
+              {relayConnections.map(({ url, online }) => (
+                <span
+                  key={url}
+                  className={online ? "relay-dot success" : "relay-dot attention"}
+                  aria-hidden="true"
+                />
+              ))}
+            </Link>
+            <div className="profile-wrap" ref={profileMenu}>
+              <button
+                type="button"
+                className="profile"
+                onClick={() =>
+                  auth.account ? setProfileOpen((open) => !open) : connect()
+                }
+                aria-expanded={auth.account ? profileOpen : undefined}
+                aria-label={
+                  auth.account ? `Account menu for ${name}` : "Connect identity"
+                }
+              >
+                {auth.account ? (
+                  <ProfileAvatar
+                    pubkey={auth.account.pubkey}
+                    profile={profile}
+                    className="avatar"
+                  />
+                ) : (
+                  <span className="avatar" aria-hidden="true">
+                    <Fingerprint />
+                  </span>
+                )}
+              </button>
+              {profileOpen && (
+                <div className="profile-menu" onClick={() => setProfileOpen(false)}>
+                  <Link to="/settings">View profile</Link>
+                  <Link to="/login">Switch account</Link>
+                  <button type="button" onClick={() => void auth.logout()}>
+                    Sign out
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
         {library.error && (
@@ -424,7 +444,7 @@ function Workspace({
                 element={
                   <Dashboard
                     key={path}
-                    boards={library.data}
+                    boards={workspaceBoards}
                     recent={recent}
                     pubkey={pubkey ?? undefined}
                     loading={
@@ -433,6 +453,7 @@ function Workspace({
                     view={i === 0 ? "overview" : i === 1 ? "owned" : "recent"}
                     create={create}
                     connect={connect}
+                    deleteBoard={deleteBoard}
                   />
                 }
               />
@@ -448,7 +469,7 @@ function Workspace({
                       pubkey={pubkey}
                       remember={remember}
                       refreshList={library.refresh}
-                      boards={library.data}
+                      boards={workspaceBoards}
                     />
                   }
                 />
@@ -460,7 +481,8 @@ function Workspace({
                 <Shared
                   client={client}
                   pubkey={pubkey}
-                  boards={library.data}
+                  boards={workspaceBoards}
+                  boardsLoading={library.loading}
                   refresh={library.refresh}
                 />
               }
@@ -468,20 +490,23 @@ function Workspace({
             <Route
               path="/my-tasks"
               element={
-                <Tasks client={client} pubkey={pubkey} boards={library.data} />
+                <Tasks
+                  client={client}
+                  pubkey={pubkey}
+                  boards={workspaceBoards}
+                  boardsLoading={library.loading}
+                  refreshBoards={library.refresh}
+                />
               }
             />
             <Route
               path="/settings/*"
               element={
                 <Settings
-                  client={client}
                   relays={relays}
                   updateRelays={setRelays}
                   connections={connections}
-                  theme={theme}
-                  toggleTheme={toggleTheme}
-                  name={name}
+                  appearance={appearance}
                 />
               }
             />
@@ -501,9 +526,17 @@ function Workspace({
       </div>
       <SuiteDesk
         ref={desk}
-        theme={theme === "dark" ? "dark" : "light"}
+        theme={dark ? "dark" : "light"}
         title="Formstr apps"
       />
+      {chooseTheme && (
+        <Modal title="Choose a theme" close={() => setChooseTheme(false)}>
+          <ThemePicker
+            theme={theme}
+            onSelect={setTheme}
+          />
+        </Modal>
+      )}
       {search && (
         <Search boards={[...byId.values()]} close={() => setSearch(false)} />
       )}
@@ -527,20 +560,18 @@ function Root() {
   const navigate = useNavigate();
   const { state } = useLocation();
   const [relays, setRelays] = useState(initialRelays);
-  const [theme, setTheme] = useState(() =>
-    readPreference<string>(
-      "theme",
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light",
-    ) === "dark"
-      ? "dark"
-      : "light",
-  );
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    savePreference("theme", theme);
-  }, [theme]);
+  const appearance = useTheme();
+  if (auth.restoring)
+    return (
+      <div className="login-shell">
+        <header>
+          <Brand />
+        </header>
+        <p className="info-row" role="status">
+          Reconnecting your account…
+        </p>
+      </div>
+    );
   return (
     <Routes>
       <Route
@@ -584,10 +615,7 @@ function Root() {
               savePreference("relays", next);
               setRelays(next);
             }}
-            theme={theme}
-            toggleTheme={() =>
-              setTheme((v) => (v === "dark" ? "light" : "dark"))
-            }
+            appearance={appearance}
           />
         }
       />

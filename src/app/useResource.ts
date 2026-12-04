@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Coalesce relay bursts and prevent a response from a departed route/session from winning. */
-export function useResource<T>(load: () => Promise<T>, initial: T) {
+export function useResource<T>(
+  load: (onPartial: (data: T) => void) => Promise<T>,
+  initial: T,
+) {
   const [state, setState] = useState({
     data: initial,
     loading: true,
@@ -23,7 +26,9 @@ export function useResource<T>(load: () => Promise<T>, initial: T) {
         do {
           again = false;
           try {
-            const data = await load();
+            const data = await load((data) => {
+              if (alive) setState({ data, loading: true, error: "" });
+            });
             if (alive) setState({ data, loading: false, error: "" });
           } catch (err) {
             if (alive)

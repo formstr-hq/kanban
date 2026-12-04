@@ -13,9 +13,7 @@ const AuthContext = createContext<AuthSession | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session] = useState(() => new AuthSession());
   useEffect(() => {
-    void session.restore().catch(() => {
-      /* Remain locked for interactive login. */
-    });
+    void session.restore();
   }, [session]);
   return (
     <AuthContext.Provider value={session}>{children}</AuthContext.Provider>

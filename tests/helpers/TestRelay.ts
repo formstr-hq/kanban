@@ -14,6 +14,7 @@ export class TestRelay {
   events: Event[] = [];
   rejectWrites = false;
   rejectReads = false;
+  holdSnapshot?: (send: () => void) => void;
   subscriptions = new Map<WebSocket, Map<string, Filter[]>>();
   get url() {
     return "ws://127.0.0.1:" + (this.server.address() as AddressInfo).port;
@@ -31,12 +32,20 @@ export class TestRelay {
           if (this.rejectReads)
             return socket.send(JSON.stringify(["CLOSED", value, "restricted"]));
           subscriptions.set(value, rest);
-          for (const event of this.events.filter((item) =>
-            matchFilters(rest, item),
-          )) {
-            socket.send(JSON.stringify(["EVENT", value, event]));
-          }
-          socket.send(JSON.stringify(["EOSE", value]));
+          const snapshot = () => {
+            if (
+              socket.readyState !== WebSocket.OPEN ||
+              !subscriptions.has(value)
+            )
+              return;
+            for (const event of this.events.filter((item) =>
+              matchFilters(rest, item),
+            ))
+              socket.send(JSON.stringify(["EVENT", value, event]));
+            socket.send(JSON.stringify(["EOSE", value]));
+          };
+          if (this.holdSnapshot) this.holdSnapshot(snapshot);
+          else snapshot();
         }
         if (op === "EVENT") {
           const event = value as Event;

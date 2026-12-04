@@ -2,7 +2,7 @@ import { useState } from "react";
 import { FolderKanban, Search as SearchIcon } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import type { KanbanBoard } from "@formstr/kanban-sdk";
-import { boardPath, readAddress } from "../utils/addresses";
+import { boardPath, searchBoardPath } from "../utils/addresses";
 import { Modal } from "./Modal";
 
 export function Search({
@@ -17,15 +17,7 @@ export function Search({
   const result = boards.filter((b) =>
     (b.title + " " + b.description).toLowerCase().includes(query.toLowerCase()),
   );
-  let segment = query.trim().replace(/^nostr:/, "");
-  try {
-    const url = new URL(segment);
-    const match = url.pathname.match(/\/(?:boards|kanban)\/([^/]+)\/?$/);
-    if (match) segment = decodeURIComponent(match[1]);
-  } catch {
-    /* Search text and bare addresses are supported. */
-  }
-  const address = readAddress(segment);
+  const address = searchBoardPath(query);
   function open(path: string) {
     close();
     go(path);
@@ -45,7 +37,7 @@ export function Search({
       <div className="search-results">
         {address && (
           <button
-            onClick={() => open("/boards/" + encodeURIComponent(segment))}
+            onClick={() => open(address)}
           >
             <FolderKanban />
             Open board address

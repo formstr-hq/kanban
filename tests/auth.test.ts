@@ -15,6 +15,7 @@ import {
 } from "../src/features/auth/session";
 import { encryptedImport } from "../src/features/auth/keys";
 import { readProfile } from "../src/features/auth/useProfile";
+import { testSessionVault } from "./helpers/sessionVault";
 
 function memory() {
   const data = new Map<string, string>();
@@ -79,7 +80,7 @@ describe("Formstr signer sessions", () => {
     expect(data.has("active-pubkey")).toBe(false);
   });
 
-  it("retains only NIP-49 ciphertext for a local account and requires its passphrase after reload", async () => {
+  it("allows passphrase unlock for a local account saved before session persistence", async () => {
     const { storage, data } = memory();
     const secret = generateSecretKey();
     const pubkey = getPublicKey(secret);
@@ -104,13 +105,65 @@ describe("Formstr signer sessions", () => {
       ),
     ).rejects.toThrow();
     expect(restored.snapshot().signer).toBeNull();
-    await restored.change((manager) =>
-      manager.loginWithNcryptsec(encrypted, passphrase),
-    );
+    await restored.loginWithLocalKey(passphrase, {
+      ncryptsec: encrypted,
+      expectedPubkey: pubkey,
+    });
     expect(
       verifyEvent(await restored.snapshot().signer!.signEvent(template)),
     ).toBe(true);
     await restored.logout();
+  });
+
+  it("restores a local signer on refresh and account switch, then forgets it on sign-out", async () => {
+    const { storage, data } = memory();
+    const vault = testSessionVault();
+    const session = new AuthSession(storage, vault);
+    const passphrase = "generated session test passphrase";
+    const encrypted = await session.loginWithLocalKey(passphrase, {});
+    const localPubkey = session.snapshot().account!.pubkey;
+    const savedRecord = data.get("accounts")!;
+    expect(savedRecord).toContain(encrypted);
+    expect(savedRecord).not.toContain(passphrase);
+    expect(savedRecord).not.toContain("nsec1");
+
+    const refreshed = new AuthSession(storage, vault);
+    expect(refreshed.snapshot().restoring).toBe(true);
+    const restore = refreshed.restore();
+    expect(refreshed.restore()).toBe(restore);
+    await restore;
+    expect(refreshed.snapshot().restoring).toBe(false);
+    const event = await refreshed.snapshot().signer!.signEvent(template);
+    expect(event.pubkey).toBe(localPubkey);
+    expect(verifyEvent(event)).toBe(true);
+
+    extension();
+    await refreshed.change((manager) => manager.loginWithExtension());
+    await refreshed.switchAccount(localPubkey);
+    expect(await refreshed.snapshot().signer!.getPublicKey()).toBe(localPubkey);
+    await refreshed.logout();
+    expect(await vault.read(localPubkey, "ncryptsec")).toBeNull();
+    const signedOut = new AuthSession(storage, vault);
+    await signedOut.restore();
+    expect(signedOut.snapshot().signer).toBeNull();
+    expect(signedOut.snapshot().accounts.map((a) => a.pubkey)).not.toContain(
+      localPubkey,
+    );
+    await session.logout();
+  });
+
+  it("waits for a late browser extension to reconnect to the saved identity", async () => {
+    const { storage } = memory();
+    const { provider, pubkey } = extension();
+    const session = new AuthSession(storage, testSessionVault());
+    await session.change((manager) => manager.loginWithExtension());
+    vi.stubGlobal("nostr", undefined);
+    const refreshed = new AuthSession(storage);
+    const restoring = refreshed.restore();
+    expect(refreshed.snapshot()).toMatchObject({ restoring: true, signer: null });
+    vi.stubGlobal("nostr", provider);
+    await restoring;
+    expect(await refreshed.snapshot().signer!.getPublicKey()).toBe(pubkey);
   });
 
   it("allows a legacy NIP-49 import with its original passphrase", async () => {
@@ -225,7 +278,12 @@ describe("Nostr profile display", () => {
     );
     expect(readProfile(event, pubkey)).toEqual({
       name: "Ada",
+      username: "Alice",
       about: "Builds boards",
+      picture: "https://tracker.invalid/1",
+      banner: undefined,
+      website: undefined,
+      nip05: "",
     });
     expect(readProfile(event, getPublicKey(generateSecretKey()))).toBeNull();
     expect(readProfile({ ...event, kind: 1 }, pubkey)).toBeNull();

@@ -65,6 +65,18 @@ export function readAddress(segment = ""): string | null {
   return null;
 }
 
+export function searchBoardPath(query: string): string | null {
+  let segment = query.trim().replace(/^nostr:/i, "");
+  try {
+    const url = new URL(segment);
+    const match = url.pathname.match(/\/(?:boards|kanban)\/([^/]+)\/?$/);
+    if (match) segment = decodeURIComponent(match[1]);
+  } catch {
+    // The search can also start with a bare address.
+  }
+  return readAddress(segment) ? "/boards/" + encodeURIComponent(segment) : null;
+}
+
 export function shortKey(pubkey: string) {
   const npub = nip19.npubEncode(pubkey);
   return npub.slice(0, 10) + "…" + npub.slice(-5);
