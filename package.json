@@ -47,6 +47,9 @@
     "ws": "8.23.1"
   },
   "pnpm": {
+    "overrides": {
+      "eslint>cross-spawn": "7.1.0"
+    },
     "onlyBuiltDependencies": [
       "esbuild"
     ]
