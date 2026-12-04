@@ -16,6 +16,8 @@ Open the local address printed by Vite. The guest dashboard includes three expli
 
 The defaults work without an environment file. To change the initial relay set, copy `.env.example` to `.env.local`, edit `VITE_KANBAN_RELAYS`, then restart Vite or rebuild. Saved browser relay preferences take precedence. Every `VITE_` value is public. Use **Settings → Relays** to configure or test connections. Production requires secure WebSocket relays. Development also accepts loopback WebSockets.
 
+Profile names and images are looked up on your configured relays and on dedicated public metadata relays. Set `VITE_KANBAN_PROFILE_RELAYS` to customize the additional relays, or set it to an empty value to use only configured relays. This does not affect board discovery or publishing.
+
 ## Workspace
 
 | Route | Work available |
@@ -28,7 +30,7 @@ The defaults work without an environment file. To change the initial relay set, 
 | `/shared` | Shared boards, encrypted invitations, acceptance, dismissal and removal notices |
 | `/my-tasks` | Assigned cards across discovered boards |
 | `/recent` | Recently opened boards for the selected identity |
-| `/settings`, `/settings/relays` | Profile, light/dark appearance, relay status and configuration |
+| `/settings`, `/settings/relays` | Profile, six color themes and system appearance, relay status and configuration |
 
 The owner manages columns and membership. Editors create and move cards, add labels and assignees, and attach URLs. Private viewers can comment. An editor can bin another writer’s card. Only its signing identity can issue its deletion. Public column renames update card statuses. The board surfaces unplaced cards for recovery if a multi-event rename is interrupted.
 

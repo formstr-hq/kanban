@@ -4,17 +4,25 @@
 
 NIP-07 extensions and NIP-46 signers retain control of the identity private key. NIP-55 on supported Android browsers uses the external signer app, Android intents and clipboard transport. The device, installed signer and clipboard access are part of that trust boundary.
 
-A local account uses NIP-49 password encryption. A raw imported nsec or hex key is converted to ciphertext before it enters the persistence adapter. The signer uses an in-memory account manager. The browser persistence allowlist is limited to public keys, login methods, selected account and NIP-49 ciphertext. NIP-46 client keys, pairing secrets and bunker URIs stay in memory. Pair again after reload. Local accounts unlock with their passphrase. The account creation flow presents an encrypted recovery key for backup.
+A local account uses NIP-49 password encryption for its recovery key. Local storage holds public keys, login methods, the selected account and any NIP-49 ciphertext. To restore a session after refresh, Kanban seals local identity keys and NIP-46 client credentials with AES-GCM and stores them in IndexedDB with non-extractable Web Crypto keys. Passphrases, pairing secrets and bunker URIs stay in memory. Sign out removes the saved session for the selected account. Restoring a local account on another browser still requires the encrypted recovery key and passphrase.
 
-Each event signature is bound to the active account and checked against the original event hash and public key. Abandoned sign-ins and pending operations from old accounts cannot replace the current signer. The app has no private-key logging, payload logger, telemetry, profile-image fetching, or server-side key escrow.
+Each event signature is bound to the active account and checked against the original event hash and public key. Abandoned sign-ins and pending operations from old accounts cannot replace the current signer. The app has no private-key logging, payload logger, telemetry, or server-side key escrow.
 
-Browser preferences include theme, relays and a bounded list of recently opened **public** board coordinates per identity. Private visits, decrypted boards, task descriptions, view keys, invitations and comments live in memory. Board/card URLs contain public addressing metadata. Browser history can retain those URLs. Same-origin malicious scripts, a compromised browser/extension or a compromised signing device can access data while the application is unlocked. JavaScript cannot guarantee erasure of every memory copy.
+Browser preferences include theme, relays and a bounded list of recently opened **public** board coordinates per identity. Private visits, decrypted boards, task descriptions, view keys, invitations and comments live in memory. Board/card URLs contain public addressing metadata. Browser history can retain those URLs. Scripts running on the app’s origin can use remembered signing credentials through Web Crypto. A compromised browser, extension or signing device can access unlocked data. JavaScript cannot guarantee erasure of every memory copy. [Web Crypto security considerations](https://www.w3.org/TR/webcrypto/#security-considerations)
+
+## Profile metadata
+
+Names, bios, links and images come from signed kind-0 events on configured relays and public metadata relays such as Purple Pages. Profile requests are unsigned and contain public keys. Use an empty `VITE_KANBAN_PROFILE_RELAYS` to limit lookups to the configured relays. The displayed Nostr address is a claim in that metadata. The application does not verify its domain mapping. While profiles are visible, relay subscriptions may expose the public keys being looked up, including collaborator keys from a private board.
+
+Profile avatars and banners load by default over HTTPS without a referrer. An image host can still observe a request and its source IP. Websites open only when clicked, and picture, banner and website addresses with embedded credentials or unsupported URL schemes are ignored.
 
 ## Event acceptance
 
 The transport validates signed Nostr events and checked fields, matches the requested filter and scopes cards to the owning board. The current board roster determines writer and commenter permissions. The client rejects stale board revisions before edits and checks encrypted inner addresses and identifiers before accepting private card data. Owner-signed private invitations and decrypted board membership are checked before writing the key into the recipient’s self-encrypted list.
 
 Relays are independent storage providers. A successful change has at least one positive acknowledgement. Read failures and timeouts are surfaced. Relay operators can observe connections, event kinds, signers, timing, ciphertext sizes and some addressing metadata. A relay may omit more recent signed records. Users need an overlapping, reachable relay set for interoperability.
+
+Settings probes use an unsigned kind-0 read. This keeps the active account's public key out of the probe. A relay that requires NIP-42 authentication can reject the read.
 
 ## Private collaboration
 
@@ -28,4 +36,4 @@ Attachment URLs receive the same protection as other card fields. The file at th
 
 React renders untrusted text as text nodes. The production CSP restricts scripts to the application origin, prevents framing and embedding objects, and permits secure WebSockets for configured relays and signer connections. Inline styles support drag transforms. Production serving uses HTTPS. Local development permits loopback WebSockets for tests.
 
-The test suite uses generated identities and ephemeral local relays. It covers modified signatures, out-of-scope events, wrong authors, stale permissions, invalid encrypted records, storage allowlisting, remote signing, NIP-49 recovery, reply sanitization and relay failures. A full dependency audit after updating the development toolchain returned zero reported advisories on November 28, 2026. This was an implementation review and automated test pass. An independent cryptographic review and physical Android signer testing remain outside the verification performed.
+The test suite uses generated identities and ephemeral local relays. It covers modified signatures, out-of-scope events, wrong authors, stale permissions, invalid encrypted records, storage allowlisting, remote signing, NIP-49 recovery, reply sanitization and relay failures. The December 4, 2026 registry audit flagged two Windows advisories in ESLint's transitive `cross-spawn` dependency. The lockfile now uses `cross-spawn` 7.1.0, and a repeat audit reported zero known advisories. An independent cryptographic review and physical Android signer testing remain outside the verification performed. [Command injection advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) [Argument injection advisory](https://github.com/advisories/GHSA-m6qr-m48x-3xhh)

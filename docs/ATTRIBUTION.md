@@ -2,6 +2,8 @@
 
 Kanban by Formstr adapts Formstr Super App’s column/status mapping, card filtering, drag destination calculation, board addressing and corresponding tests. Board editor, roster, invitations and comment behavior follow the same implementation. Original repository and Kanban source: [Formstr Super App at 079560a](https://github.com/formstr-hq/super-app/tree/079560acafdf8844d66d4159003ce9c66dfcb1b9/packages/app/src). This snapshot contains no repository-wide license file. This project does not assign a new license to that upstream work.
 
+The header wordmark and compact asterisk use the [Formstr suite artwork](https://github.com/formstr-hq/super-app/blob/079560acafdf8844d66d4159003ce9c66dfcb1b9/packages/app/src/components/Wordmark.tsx) with the colors from the supplied logo references.
+
 The Formstr Kanban SDK, signer and common UI are published MIT packages from [Formstr common-packages](https://github.com/formstr-hq/common-packages). The signer and common UI distributions include the following notice.
 MIT License
 
