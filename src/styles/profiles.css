@@ -1,0 +1,152 @@
+.nostr-avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 680;
+  overflow: hidden;
+}
+
+.nostr-avatar.avatar {
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+}
+
+.nostr-avatar img,
+.nostr-profile-cover img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  visibility: hidden;
+}
+
+.nostr-avatar img[data-loaded="true"],
+.nostr-profile-cover img[data-loaded="true"] {
+  visibility: visible;
+}
+
+.nostr-avatar img {
+  background: var(--tint);
+}
+
+.nostr-profile {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 12px;
+}
+
+.nostr-profile-cover {
+  position: relative;
+  block-size: clamp(4.25rem, 13vw, 7.5rem);
+  background-color: var(--tint);
+  background-image:
+    repeating-linear-gradient(
+      145deg,
+      transparent 0 15px,
+      color-mix(in srgb, var(--accent) 15%, transparent) 15px 16px
+    ),
+    linear-gradient(
+      110deg,
+      var(--tint),
+      color-mix(in srgb, var(--accent) 22%, var(--panel))
+    );
+}
+
+.nostr-profile-details {
+  position: relative;
+  padding: 0 1.1rem 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.nostr-avatar-large {
+  inline-size: 4rem;
+  block-size: 4rem;
+  border: 3px solid var(--panel);
+  margin-block: -2rem 0.4rem;
+  font-size: 1.25rem;
+}
+
+.nostr-profile-details h3 {
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+}
+
+.nostr-profile-details .nostr-handle,
+.nostr-profile-details .nostr-bio {
+  margin-block: 0.25rem 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.nostr-profile-details .nostr-bio {
+  white-space: pre-wrap;
+  margin-top: 0.65rem;
+}
+
+.nostr-profile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem 1.6rem;
+  margin-block-start: 0.95rem;
+  font-size: 0.875rem;
+}
+
+.nostr-profile-meta > * {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.nostr-profile-meta small {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.nostr-profile-meta a span {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}
+
+.nostr-public-key {
+  margin-block: 1.1rem;
+}
+
+.nostr-public-key strong {
+  font-size: 0.875rem;
+}
+
+.kb-assignee-stack .nostr-avatar,
+.kb-comment-by .nostr-avatar {
+  inline-size: 1.55rem;
+  block-size: 1.55rem;
+  border: 1px solid var(--panel);
+  font-size: 0.72rem;
+}
+
+.kb-assignee-stack .nostr-avatar + .nostr-avatar {
+  margin-inline-start: -0.36rem;
+}
+
+.kb-assignee-name,
+.kb-comment-by strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-dialog .nostr-profile {
+  margin-block: 0.8rem;
+}
