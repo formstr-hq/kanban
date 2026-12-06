@@ -86,10 +86,11 @@ type WorkspaceProps = {
 };
 
 function Workspace(props: WorkspaceProps) {
-  const { signer } = useAuth();
+  const { signer, account } = useAuth();
+  const cacheAccount = signer && account ? account.pubkey : "guest";
   const client = useMemo(
-    () => createClient(props.relays, signer ?? undefined),
-    [props.relays, signer],
+    () => createClient(props.relays, signer ?? undefined, cacheAccount),
+    [props.relays, signer, cacheAccount],
   );
   const profiles = useMemo(
     () => createProfileDirectory(props.relays),

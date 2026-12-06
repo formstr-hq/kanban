@@ -79,6 +79,7 @@ it.each(["acknowledged", "rejected"])(
 
       expect(refresh).toHaveBeenCalledOnce();
       expect(host.textContent).not.toContain("Saving move…");
+      expect(host.textContent?.includes("Move published")).toBe(outcome === "acknowledged");
       const column = outcome === "acknowledged" ? "Done" : "Backlog";
       expect(
         host.querySelector(`[aria-label="${column}"]`)?.textContent,

@@ -45,6 +45,8 @@ pnpm preview
 pnpm audit
 ```
 
+To run the production-browser cache checks, install Chromium with `pnpm exec playwright install chromium`, then run `pnpm test:cache`. This exercises a restored session against a loopback relay while keeping the static app available during relay outages.
+
 Tests start ephemeral WebSocket relays on loopback and generate disposable identities. CI runs the frozen install, lint, type check, tests and production build on Node 22.
 
 ## Deploy to Vercel

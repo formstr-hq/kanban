@@ -30,6 +30,8 @@ import {
   type VerifiedEvent,
 } from "nostr-tools";
 import { relayRead, type ObserveRelayRead } from "./relayRead";
+import { openEventCache } from "./eventCache";
+import { sharedReads } from "./sharedReads";
 import { normalizeRelay, parseRelayUrl } from "../utils/preferences";
 
 const deadline = 5000;
@@ -195,6 +197,11 @@ export function accountFilters(pubkey: string): Filter[] {
   ];
 }
 
+function matchesBoardScope(event: Event, filter: Filter) {
+  return event.kind !== kinds.publicCard || !filter["#a"] ||
+    filter["#a"].includes(event.tags.find(([name]) => name === "a")?.[1] ?? "");
+}
+
 function readSnapshot(
   relay: Relay,
   filter: Filter,
@@ -206,15 +213,7 @@ function readSnapshot(
     const events: Event[] = [];
     const subscription = relay.subscribe([filter], {
       onevent: (event) => {
-        if (
-          event.kind === kinds.publicCard &&
-          filter["#a"] &&
-          !filter["#a"].includes(
-            event.tags.find((tag) => tag[0] === "a")?.[1] ?? "",
-          )
-        )
-          return;
-        events.push(event);
+        if (matchesBoardScope(event, filter)) events.push(event);
       },
       eoseTimeout: timeout + 1000,
       oneose: () => {
@@ -536,11 +535,18 @@ class WorkspaceSDK extends KanbanSDK {
   }
 }
 
-export function createClient(relays: string[], signer?: KanbanSigner) {
+export function createClient(
+  relays: string[],
+  signer?: KanbanSigner,
+  cacheAccount?: string,
+) {
   const urls = transportUrls(relays);
   if (!urls.length) throw new Error("Configure at least one WebSocket relay.");
   const pool = new SimplePool({ enableReconnect: false });
   pool.verifyEvent = validEvent;
+  const cache = cacheAccount === undefined
+    ? undefined
+    : openEventCache(cacheAccount, urls);
   const watches = new Set<() => void>();
   let disposed = false;
 
@@ -701,6 +707,9 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
           "No relay acknowledged the change. Check your relay connections and retry.",
         );
       }
+      // publishEvent queues unacknowledged writes in the package outbox. Our SDK
+      // requires a remote OK before dependent writes (including rekeys) proceed.
+      if (!disposed && cache) await cache.commit(event);
     },
     subscribe,
   };
@@ -727,36 +736,40 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
     return [...found.values()].sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  const listen: Parameters<typeof relayRead>[0] = (targets, filter, handlers) => {
+  const listenRemote: Parameters<typeof relayRead>[0] = (targets, filter, handlers) => {
     let stopped = false;
     const channels = targets.map((url) => {
       let sub: ReturnType<Relay["prepareSubscription"]> | undefined;
       let opening = false;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let backoff = 1000;
+      function failed() {
+        if (stopped || disposed) return;
+        handlers.failed(url);
+        clearTimeout(retry);
+        retry = setTimeout(() => void open(), backoff);
+        backoff = Math.min(backoff * 2, 30000);
+      }
       async function open(tryAuth = true) {
         if (opening || sub || stopped || disposed) return;
         opening = true;
         handlers.reconnecting(url);
         try {
-          const relay = await connection(url);
+          const relay = await connection(url, deadline);
           if (stopped || disposed) return;
           // Send REQ directly so nostr-tools does not synthesize EOSE via a timer.
           relay.idleSince = undefined;
           relay.ongoingOperations++;
           const subscription = relay.prepareSubscription([filter], {
             onevent: (event) => {
-              if (stopped) return;
-              if (
-                event.kind === kinds.publicCard &&
-                filter["#a"] &&
-                !filter["#a"].includes(
-                  event.tags.find(([name]) => name === "a")?.[1] ?? "",
-                )
-              )
-                return;
-              handlers.event(event);
+              if (stopped || sub !== subscription) return;
+              if (matchesBoardScope(event, filter)) handlers.event(event);
             },
             oneose: () => {
-              if (!stopped) handlers.complete(url);
+              if (!stopped && sub === subscription) {
+                backoff = 1000;
+                handlers.complete(url);
+              }
             },
             onclose: (reason) => {
               if (sub !== subscription) return;
@@ -771,10 +784,10 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
                   },
                   () => {
                     opening = false;
-                    if (!stopped) handlers.failed(url);
+                    failed();
                   },
                 );
-              } else handlers.failed(url);
+              } else failed();
             },
           });
           sub = subscription;
@@ -786,11 +799,12 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
           }
         } catch {
           opening = false;
-          if (!stopped) handlers.failed(url);
+          failed();
         }
       }
       void open();
       function close() {
+        clearTimeout(retry);
         const previous = sub;
         sub = undefined;
         previous?.close();
@@ -811,6 +825,10 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
       },
     };
   };
+
+  const listen = sharedReads(listenRemote, cache, (event, filter) =>
+    validEvent(event) && matchesBoardScope(event, filter),
+  );
 
   function observe<T>(
     read: (reader: WorkspaceSDK) => Promise<T>,
@@ -984,6 +1002,7 @@ export function createClient(relays: string[], signer?: KanbanSigner) {
     dispose() {
       disposed = true;
       for (const stop of watches) stop();
+      cache?.close();
       pool.destroy();
     },
   };

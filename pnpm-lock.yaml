@@ -26,6 +26,9 @@ importers:
       '@formstr/kanban-sdk':
         specifier: 0.1.1
         version: 0.1.1(typescript@5.9.3)
+      '@formstr/local-relay':
+        specifier: 0.7.2
+        version: 0.7.2(typescript@5.9.3)
       '@formstr/signer':
         specifier: 0.3.2
         version: 0.3.2(typescript@5.9.3)
@@ -51,6 +54,9 @@ importers:
       '@eslint/js':
         specifier: 9.39.4
         version: 9.39.4
+      '@playwright/test':
+        specifier: 1.61.1
+        version: 1.61.1
       '@types/node':
         specifier: 24.19.2
         version: 24.19.2
@@ -432,6 +438,9 @@ packages:
   '@formstr/kanban-sdk@0.1.1':
     resolution: {integrity: sha512-FproZNaf22430e3AdqLfymxVfpxzVDgKZ7i92pw2QgcH+p1Ph+ncqe+Dl5cnZEsEc1+XYWvYXOCBMsF3VCARYw==}
 
+  '@formstr/local-relay@0.7.2':
+    resolution: {integrity: sha512-OBzS4xZWE3Io+sPBdBEWBlAW+XWv+CbkSYXy62bl/dCn7coHv/Ai38kmdYVTb71KuQQCb+CO9XUCQ7NE3opplQ==}
+
   '@formstr/signer@0.3.2':
     resolution: {integrity: sha512-XtMmJuI2oELoPaqxCSACay78qDiFQLjwFFCTGTLjElaXLHbghBmrF0vxgu2tSWQEzXITi3VLHpG2ndHCGfVy9g==}
     peerDependencies:
@@ -494,6 +503,11 @@ packages:
   '@noble/hashes@2.0.1':
     resolution: {integrity: sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==}
     engines: {node: '>= 20.19.0'}
+
+  '@playwright/test@1.61.1':
+    resolution: {integrity: sha512-8nKv6+0RJSL9FE4jYOEGXnPeM/Hg12qZpmqzZjRh3qM0Y7c3z1mrOTfFLids72RDQYVh9WpLEfR5WdpNX4fkig==}
+    engines: {node: '>=18'}
+    hasBin: true
 
   '@rolldown/pluginutils@1.0.0-rc.3':
     resolution: {integrity: sha512-eybk3TjzzzV97Dlj5c+XrBFW57eTNhzod66y9HrBlzJ6NsCrWCp/2kaPS3K9wJmurBC0Tdw4yPjXKZqlznim3Q==}
@@ -1009,6 +1023,11 @@ packages:
   flatted@3.4.4:
     resolution: {integrity: sha512-5+ybhBZANEJxaH3X5evAFatUxLfEHSr7n6kYJ+1Qd0mUqr4eu9gIf6GDbWHf8RJijHrjjO8G+la14SlL2SeS1Q==}
 
+  fsevents@2.3.2:
+    resolution: {integrity: sha512-xiqMQR4xAeHTuB9uWm+fFRcIOgKBMiOBP+eXiyT7jsgVCq1bkVygt00oASowB7EdtpOHaaPgKt812P9ab+DDKA==}
+    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+    os: [darwin]
+
   fsevents@2.3.3:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
@@ -1236,6 +1255,16 @@ packages:
   picomatch@4.0.7:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
+
+  playwright-core@1.61.1:
+    resolution: {integrity: sha512-h7Qlt6m4REp25qvIdvbDtVmD4LqVXfpRxhORv9L0jzETM05p4fuPJ3dKyuSXQxDSbXnmS79HAgi9589lGSpLkg==}
+    engines: {node: '>=18'}
+    hasBin: true
+
+  playwright@1.61.1:
+    resolution: {integrity: sha512-DWnY5o3YbLWK4GovuAVwpqL+1VwGNdUGrRr++8j8PtQQzvAVZUIMjKQ90fY689sEJZJBbZVw1rXaOKSTitkzPQ==}
+    engines: {node: '>=18'}
+    hasBin: true
 
   pngjs@5.0.0:
     resolution: {integrity: sha512-40QW5YalBNfQo5yRYmiw7Yz6TKKVr3h6970B2YE+3fQpsWcrbj1PzJgxeJ19DRQjhMbKPIuMY8rFaXc8moolVw==}
@@ -1894,6 +1923,13 @@ snapshots:
       - nostr-wasm
       - typescript
 
+  '@formstr/local-relay@0.7.2(typescript@5.9.3)':
+    dependencies:
+      nostr-tools: 2.25.4(typescript@5.9.3)
+    transitivePeerDependencies:
+      - nostr-wasm
+      - typescript
+
   '@formstr/signer@0.3.2(typescript@5.9.3)':
     dependencies:
       nostr-tools: 2.25.4(typescript@5.9.3)
@@ -1948,6 +1984,10 @@ snapshots:
   '@noble/hashes@1.8.0': {}
 
   '@noble/hashes@2.0.1': {}
+
+  '@playwright/test@1.61.1':
+    dependencies:
+      playwright: 1.61.1
 
   '@rolldown/pluginutils@1.0.0-rc.3': {}
 
@@ -2467,6 +2507,9 @@ snapshots:
 
   flatted@3.4.4: {}
 
+  fsevents@2.3.2:
+    optional: true
+
   fsevents@2.3.3:
     optional: true
 
@@ -2677,6 +2720,14 @@ snapshots:
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
+
+  playwright-core@1.61.1: {}
+
+  playwright@1.61.1:
+    dependencies:
+      playwright-core: 1.61.1
+    optionalDependencies:
+      fsevents: 2.3.2
 
   pngjs@5.0.0: {}
 

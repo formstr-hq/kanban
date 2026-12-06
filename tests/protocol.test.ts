@@ -596,3 +596,34 @@ it("removes a streamed shared board when the current version revokes access", as
     stream.stop();
   }
 });
+
+it("shares a board's upstream request until its last observer leaves", async () => {
+  const writer = client(owner);
+  const board = await writer.sdk.createBoard(draft);
+  const reader = client();
+  const observe = reader.observe((sdk) => sdk.fetchCards(board));
+  const address = boardCoordinate(board);
+  const count = () => [...relay.subscriptions.values()].flatMap(subs => [...subs.values()])
+    .filter(filters => filters.some(filter => filter["#a"]?.includes(address))).length;
+  const firstUpdate = vi.fn();
+  const otherUpdate = vi.fn();
+  const first = observe(firstUpdate, vi.fn());
+  await vi.waitFor(() => expect(count()).toBe(1));
+  const second = observe(otherUpdate, vi.fn());
+  const card = await writer.sdk.createCard(board, { title: "Shared subscription" });
+  await vi.waitFor(() => {
+    for (const update of [firstUpdate, otherUpdate])
+      expect(update).toHaveBeenLastCalledWith({
+        data: [expect.objectContaining({ eventId: card.eventId })], loading: false, error: "",
+      });
+  });
+  expect(count()).toBe(1);
+  first.stop();
+  firstUpdate.mockClear();
+  await writer.sdk.deleteCard(card);
+  await vi.waitFor(() => expect(otherUpdate).toHaveBeenLastCalledWith({ data: [], loading: false, error: "" }));
+  expect(firstUpdate).not.toHaveBeenCalled();
+  expect(count()).toBe(1);
+  second.stop();
+  await vi.waitFor(() => expect(count()).toBe(0));
+});

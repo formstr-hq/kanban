@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:cache": "pnpm build && playwright test e2e/cache.spec.ts --workers=1",
     "build": "pnpm typecheck && vite build",
     "preview": "vite preview"
   },
@@ -22,6 +23,7 @@
     "@dnd-kit/utilities": "3.2.2",
     "@formstr/common-ui": "0.1.2",
     "@formstr/kanban-sdk": "0.1.1",
+    "@formstr/local-relay": "0.7.2",
     "@formstr/signer": "0.3.2",
     "lucide-react": "1.8.0",
     "nostr-tools": "2.25.4",
@@ -32,6 +34,7 @@
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",
+    "@playwright/test": "1.61.1",
     "@types/node": "24.19.2",
     "@types/qrcode": "1.5.6",
     "@types/react": "19.3.0",
