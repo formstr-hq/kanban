@@ -6,6 +6,7 @@ import {
 } from "react";
 import type { NostrRuntime, SubscriptionHandle } from "@formstr/kanban-sdk";
 import { verifyEvent, type Event } from "nostr-tools";
+import { openEventCache } from "../../services/eventCache";
 import { createClient } from "../../services/kanban";
 import { normalizeRelay } from "../../utils/preferences";
 
@@ -78,9 +79,13 @@ export class ProfileDirectory {
   private subscriptions: SubscriptionHandle[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
 
+  private accountRead?: SubscriptionHandle;
+  private profileCache?: ReturnType<typeof openEventCache>;
+
   constructor(
     private readonly runtime: Pick<NostrRuntime, "subscribe" | "dispose">,
     private readonly relays: string[],
+    private readonly accountKey?: string,
   ) {}
 
   get(pubkey: string) {
@@ -93,15 +98,44 @@ export class ProfileDirectory {
     if (!group) {
       group = new Set();
       this.listeners.set(pubkey, group);
-      this.schedule();
     }
+    const first = group.size === 0;
     group.add(listener);
+    if (first) {
+      if (pubkey === this.accountKey) this.watchAccount(pubkey);
+      else this.schedule();
+    }
     return () => {
       group.delete(listener);
       if (!group.size) {
         this.listeners.delete(pubkey);
-        this.schedule();
+        if (pubkey === this.accountKey) {
+          this.accountRead?.unsub();
+          this.accountRead = undefined;
+        } else this.schedule();
       }
+    };
+  }
+
+  private watchAccount(pubkey: string) {
+    this.profileCache ??= openEventCache("profile:" + pubkey, this.relays);
+    const filter = { kinds: [0], authors: [pubkey], limit: 1 };
+    const replay = this.profileCache?.observe(
+      filter,
+      (event) => this.ingest(event),
+      () => {},
+    );
+    const remote = this.runtime.subscribe(this.relays, [filter], {
+      onEvent: (event) => {
+        if (event.pubkey === pubkey && this.ingest(event))
+          this.profileCache?.ingest([event]);
+      },
+    });
+    this.accountRead = {
+      unsub() {
+        replay?.unobserve();
+        remote.unsub();
+      },
     };
   }
 
@@ -111,7 +145,9 @@ export class ProfileDirectory {
       this.timer = undefined;
       this.subscriptions.forEach((subscription) => subscription.unsub());
       this.subscriptions = [];
-      const authors = [...this.listeners.keys()];
+      const authors = [...this.listeners.keys()].filter(
+        (key) => key !== this.accountKey,
+      );
       for (let offset = 0; offset < authors.length; offset += 64) {
         this.subscriptions.push(
           this.runtime.subscribe(
@@ -151,9 +187,13 @@ export class ProfileDirectory {
       }
     }
     listeners.forEach((notify) => notify());
+    return true;
   }
 
   dispose() {
+    this.accountRead?.unsub();
+    this.accountRead = undefined;
+    this.profileCache?.close();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.subscriptions.forEach((subscription) => subscription.unsub());
@@ -169,6 +209,7 @@ const defaultProfileRelays = ["wss://purplepag.es", "wss://relay.primal.net"];
 export function createProfileDirectory(
   boardRelays: readonly string[],
   profileRelays = import.meta.env.VITE_KANBAN_PROFILE_RELAYS,
+  accountKey?: string,
 ) {
   const extra =
     profileRelays === undefined
@@ -190,6 +231,7 @@ export function createProfileDirectory(
   return new ProfileDirectory(
     { subscribe: client.runtime.subscribe, dispose: client.dispose },
     [...client.sdk.relays],
+    accountKey,
   );
 }
 

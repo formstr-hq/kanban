@@ -142,3 +142,38 @@ it("shows profiles available only on the separate metadata relay and accepts liv
     await Promise.all([boardRelay.close(), metadataRelay.close()]);
   }
 });
+
+it("keeps the account profile request running while the visible roster changes", () => {
+  vi.useFakeTimers();
+  const me = metadata(generateSecretKey(), {
+    name: "Owner",
+    picture: "https://example.org/me.png",
+  });
+  const member = metadata(generateSecretKey(), { name: "Editor" });
+  const unsub = vi.fn();
+  const subscribe = vi.fn<NostrRuntime["subscribe"]>(() => ({
+    unsub: vi.fn(),
+  }));
+  subscribe.mockReturnValueOnce({ unsub });
+  const directory = new ProfileDirectory(
+    { subscribe },
+    ["wss://relay.example"],
+    me.pubkey,
+  );
+  directory.observe(me.pubkey, vi.fn());
+  expect(subscribe.mock.calls[0][1]).toEqual([
+    { kinds: [0], authors: [me.pubkey], limit: 1 },
+  ]);
+  const stop = directory.observe(member.pubkey, vi.fn());
+  vi.runOnlyPendingTimers();
+  expect(subscribe.mock.calls[1][1]).toEqual([
+    { kinds: [0], authors: [member.pubkey] },
+  ]);
+  stop();
+  vi.runOnlyPendingTimers();
+  expect(unsub).not.toHaveBeenCalled();
+  subscribe.mock.calls[0][2]?.onEvent?.(me);
+  expect(directory.get(me.pubkey).picture).toBe("https://example.org/me.png");
+  directory.dispose();
+  expect(unsub).toHaveBeenCalledOnce();
+});

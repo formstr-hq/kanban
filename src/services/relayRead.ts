@@ -102,7 +102,6 @@ export function relayRead<T>(
                     },
                     reconnecting(url) {
                       record.completed.delete(url);
-                      record.failures.delete(url);
                       refresh();
                     },
                   }),

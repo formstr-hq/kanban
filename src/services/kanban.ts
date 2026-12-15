@@ -741,6 +741,7 @@ export function createClient(
     const channels = targets.map((url) => {
       let sub: ReturnType<Relay["prepareSubscription"]> | undefined;
       let opening = false;
+      let snapshotDeadline: ReturnType<typeof setTimeout> | undefined;
       let retry: ReturnType<typeof setTimeout> | undefined;
       let backoff = 1000;
       function failed() {
@@ -767,12 +768,14 @@ export function createClient(
             },
             oneose: () => {
               if (!stopped && sub === subscription) {
+                clearTimeout(snapshotDeadline);
                 backoff = 1000;
                 handlers.complete(url);
               }
             },
             onclose: (reason) => {
               if (sub !== subscription) return;
+              clearTimeout(snapshotDeadline);
               sub = undefined;
               if (stopped || disposed) return;
               if (signer && tryAuth && reason.startsWith("auth-required:")) {
@@ -791,6 +794,9 @@ export function createClient(
             },
           });
           sub = subscription;
+          // Keep listening for late EOSE, but expose an incomplete snapshot
+          // and keep editing disabled when a connected relay stays silent.
+          snapshotDeadline = setTimeout(() => handlers.failed(url), deadline);
           opening = false;
           try {
             await relay.send(JSON.stringify(["REQ", subscription.id, filter]));
@@ -804,6 +810,7 @@ export function createClient(
       }
       void open();
       function close() {
+        clearTimeout(snapshotDeadline);
         clearTimeout(retry);
         const previous = sub;
         sub = undefined;

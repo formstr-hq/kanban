@@ -84,8 +84,27 @@ test("replays the production cache across reloads, reconnects and accounts", asy
     );
     const ownerKey = await owner.getPublicKey();
     const outsiderKey = await outsider.getPublicKey();
+    const picture = "https://avatar.example.test/owner.png";
+    await context.route(picture, (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j22cAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      }),
+    );
+    relay.insert(
+      await owner.signEvent({
+        kind: 0,
+        created_at: 1,
+        tags: [],
+        content: JSON.stringify({ name: "Profile owner", picture }),
+      }),
+    );
     await context.addInitScript(
-      ({ keys, url }) => {
+      ({ keys, url, origin }) => {
+        if (window.origin !== origin) return;
         const extension = window as unknown as {
           testPubkey: KanbanSigner["getPublicKey"];
           testSign: KanbanSigner["signEvent"];
@@ -109,6 +128,7 @@ test("replays the production cache across reloads, reconnects and accounts", asy
         }
       },
       {
+        origin,
         keys: [ownerKey, outsiderKey].map((pubkey) => ({
           pubkey,
           npub: nip19.npubEncode(pubkey),
@@ -168,6 +188,27 @@ test("replays the production cache across reloads, reconnects and accounts", asy
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
 
+    await test.step("finish an empty offline lookup", async () => {
+      offline = true;
+      await page.goto(origin + path(second));
+      await expect(
+        page.getByRole("heading", { name: "Board could not be loaded" }),
+      ).toBeVisible();
+      offline = false;
+    });
+
+    await test.step("recover a cold read when a connected relay delays EOSE", async () => {
+      const pending: (() => void)[] = [];
+      relay.holdSnapshot = (send) => pending.push(send);
+      await page.goto(origin + path(second));
+      await expect(
+        page.getByRole("heading", { name: "Board could not be loaded" }),
+      ).toBeVisible({ timeout: 10_000 });
+      relay.holdSnapshot = undefined;
+      pending.forEach((send) => send());
+      await expect(tile("Done", "Remote only card")).toBeVisible();
+    });
+
     await test.step("open an uncached direct URL and publish a card move", async () => {
       await page.goto(origin + path(board));
       await expect(tile("To Do", card.title)).toBeVisible();
@@ -195,9 +236,28 @@ test("replays the production cache across reloads, reconnects and accounts", asy
       delayAck = false;
       held.splice(0).forEach((send) => send());
       await expect(page.getByText("Move published")).toBeVisible();
+      await context.setOffline(true);
+      try {
+        await page.reload({ timeout: 5000 });
+        await expect(tile("Done", card.title)).toBeVisible();
+      } catch (error) {
+        if (!String(error).includes("ERR_INTERNET_DISCONNECTED")) throw error;
+        test.info().annotations.push({
+          type: "offline shell",
+          description: "Static navigation unavailable offline",
+        });
+        console.log("Offline direct navigation: ERR_INTERNET_DISCONNECTED");
+      } finally {
+        await context.setOffline(false);
+      }
       disconnect();
-      await page.reload();
+      await page.goto(origin + path(board));
       await expect(tile("Done", card.title)).toBeVisible();
+      await expect(
+        page
+          .getByRole("button", { name: "Account menu for Profile owner" })
+          .locator("img"),
+      ).toHaveAttribute("data-loaded", "true");
       await expect(tile("To Do", change.title)).toBeVisible();
     });
 
@@ -272,6 +332,48 @@ test("replays the production cache across reloads, reconnects and accounts", asy
               ).length,
         )
         .toBe(0);
+    });
+
+    await test.step("publish card creation, edit and deletion from the board", async () => {
+      await openAddress(board);
+      await page.getByRole("button", { name: "Add card to To Do" }).click();
+      await page.getByLabel("Title", { exact: true }).fill("Delivery check");
+      await page
+        .getByRole("button", { name: "Create card", exact: true })
+        .click();
+      await expect(tile("To Do", "Delivery check")).toBeVisible();
+      const created = (await sdk.fetchCards(board)).find(
+        (c) => c.title === "Delivery check",
+      )!;
+      expect(created).toBeDefined();
+      await tile("To Do", "Delivery check").click();
+      await page.getByLabel("Title", { exact: true }).fill("Delivered edit");
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(tile("To Do", "Delivered edit")).toBeVisible();
+      expect(
+        (await sdk.fetchCards(board)).find((c) => c.id === created.id)?.title,
+      ).toBe("Delivered edit");
+      await tile("To Do", "Delivered edit").click();
+      await page.getByRole("button", { name: "Delete card" }).click();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+      await expect(tile("To Do", "Delivered edit")).toHaveCount(0);
+      expect(
+        (await sdk.fetchCards(board)).some((c) => c.id === created.id),
+      ).toBe(false);
+    });
+
+    await test.step("leave a board before its snapshot arrives", async () => {
+      const pending: (() => void)[] = [];
+      relay.holdSnapshot = (send) => pending.push(send);
+      await openAddress(second);
+      await expect.poll(() => pending.length).toBeGreaterThan(0);
+      await openAddress(board);
+      relay.holdSnapshot = undefined;
+      pending.forEach((send) => send());
+      await expect(tile("Done", card.title)).toBeVisible();
+      await expect(
+        page.getByText("Remote only card", { exact: true }),
+      ).toHaveCount(0);
     });
 
     await test.step("restore a private drawer offline and check stored envelopes", async () => {

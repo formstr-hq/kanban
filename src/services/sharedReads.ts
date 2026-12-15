@@ -22,6 +22,7 @@ export function sharedReads(
       for (const listener of listeners) listener.event(event);
     }
     function notify(url: string, state: Status) {
+      if (state === "reconnecting" && status.get(url) === "failed") return;
       status.set(url, state);
       for (const listener of listeners) listener[state](url);
     }

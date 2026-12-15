@@ -92,9 +92,10 @@ function Workspace(props: WorkspaceProps) {
     () => createClient(props.relays, signer ?? undefined, cacheAccount),
     [props.relays, signer, cacheAccount],
   );
+  const profileKey = signer ? account?.pubkey : undefined;
   const profiles = useMemo(
-    () => createProfileDirectory(props.relays),
-    [props.relays],
+    () => createProfileDirectory(props.relays, undefined, profileKey),
+    [props.relays, profileKey],
   );
   useEffect(() => () => client.dispose(), [client]);
   useEffect(() => () => profiles.dispose(), [profiles]);
