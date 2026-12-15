@@ -1,3 +1,4 @@
+import { KANBAN_KINDS as kinds } from "@formstr/kanban-sdk";
 import { matchFilter, type Event, type Filter } from "nostr-tools";
 
 export type RelaySnapshot<T> = { data: T; loading: boolean; error: string };
@@ -6,7 +7,7 @@ export type ObserveRelayRead<T> = (
   reportError: (error: string) => void,
 ) => { stop(): void; refresh(restart?: boolean): void };
 
-type Listen = (
+export type Listen = (
   urls: string[],
   filter: Filter,
   handlers: {
@@ -15,21 +16,27 @@ type Listen = (
     failed(url: string): void;
     reconnecting(url: string): void;
   },
-) => { stop(): void; restart(): void };
+) => { stop(): void; restart(): void; replay?: Promise<void> };
 
 /** Replay SDK reads against the verified events received so far. EOSE only
  * controls loading status. The subscriptions keep receiving live updates. */
 export function relayRead<T>(
   listen: Listen,
-  read: (query: (urls: string[], filter: Filter) => Promise<Event[]>) => Promise<T>,
+  read: (
+    query: (urls: string[], filter: Filter) => Promise<Event[]>,
+  ) => Promise<T>,
   update: (snapshot: RelaySnapshot<T>) => void,
   reportError: (error: string) => void,
   onEvent?: (event: Event) => void,
 ) {
   const queries = new Map<
     string,
-    { events: Map<string, Event>; completed: Set<string>; failures: Set<string> } &
-      ReturnType<Listen>
+    {
+      events: Map<string, Event>;
+      completed: Set<string>;
+      failures: Set<string>;
+      replayed: boolean;
+    } & ReturnType<Listen>
   >();
   let stopped = false;
   let running = false;
@@ -47,53 +54,85 @@ export function relayRead<T>(
         const data = await read(async (urls, filter) => {
           // SDK deletion queries can grow as boards from more owners arrive.
           // Share one tombstone subscription per owner across those queries.
-          const filters =
+          const filters: Filter[] =
             filter.kinds?.length === 1 &&
             filter.kinds[0] === 5 &&
             filter.authors &&
             filter.authors.length > 1
-              ? filter.authors.map((author) => ({ ...filter, authors: [author] }))
+              ? filter.authors.map((author) => ({
+                  ...filter,
+                  authors: [author],
+                }))
               : [filter];
-          return filters.flatMap((scope) => {
-            const key = JSON.stringify([urls, scope]);
-            used.add(key);
-            let entry = queries.get(key);
-            if (!entry) {
-              const record = {
-                events: new Map<string, Event>(),
-                completed: new Set<string>(),
-                failures: new Set<string>(),
-              };
-              entry = Object.assign(
-                record,
-                listen(urls, scope, {
-                  event(event) {
-                    if (!record.events.has(event.id) && matchFilter(scope, event)) {
-                      record.events.set(event.id, event);
-                      onEvent?.(event);
+          if (stopped) return [];
+          const batches = await Promise.all(
+            filters.map(async (scope) => {
+              const key = JSON.stringify([urls, scope]);
+              used.add(key);
+              let entry = queries.get(key);
+              if (!entry) {
+                const record = {
+                  events: new Map<string, Event>(),
+                  completed: new Set<string>(),
+                  failures: new Set<string>(),
+                  replayed: false,
+                };
+                entry = Object.assign(
+                  record,
+                  listen(urls, scope, {
+                    event(event) {
+                      if (
+                        !record.events.has(event.id) &&
+                        matchFilter(scope, event)
+                      ) {
+                        record.events.set(event.id, event);
+                        onEvent?.(event);
+                        refresh();
+                      }
+                    },
+                    complete(url) {
+                      record.failures.delete(url);
+                      record.completed.add(url);
                       refresh();
-                    }
-                  },
-                  complete(url) {
-                    record.completed.add(url);
-                    refresh();
-                  },
-                  failed(url) {
-                    record.completed.delete(url);
-                    record.failures.add(url);
-                    refresh();
-                  },
-                  reconnecting(url) {
-                    if (record.failures.delete(url)) refresh();
-                  },
-                }),
-              );
-              queries.set(key, entry);
-            }
-            loading ||= !entry.completed.size && entry.failures.size < urls.length;
-            failed ||= entry.failures.size === urls.length;
-            return [...entry.events.values()];
-          });
+                    },
+                    failed(url) {
+                      record.completed.delete(url);
+                      record.failures.add(url);
+                      refresh();
+                    },
+                    reconnecting(url) {
+                      record.completed.delete(url);
+                      refresh();
+                    },
+                  }),
+                );
+                record.replayed = !entry.replay;
+                void entry.replay?.then(() => {
+                  record.replayed = true;
+                  refresh();
+                });
+                queries.set(key, entry);
+              }
+              // Membership and deletions must include all locally known records
+              // before exposing an item. Cards and discovery candidates can stream.
+              if (
+                scope.kinds?.some(
+                  (kind) =>
+                    kind === kinds.deletion ||
+                    kind === kinds.boardList ||
+                    kind === kinds.privateBoard ||
+                    (kind === kinds.publicBoard && !!scope["#d"]),
+                )
+              )
+                await entry.replay;
+              loading ||=
+                !entry.replayed ||
+                (!entry.completed.size && entry.failures.size < urls.length);
+              failed ||= entry.failures.size === urls.length;
+              return [...entry.events.values()];
+            }),
+          );
+          return batches.flat();
         });
         if (stopped) return;
         for (const [key, entry] of queries) {

@@ -1,6 +1,6 @@
 # Architecture
 
-This repository builds a static React application with a single package and lockfile. The browser talks directly to Nostr relays and the selected signer. Sharing a board needs an address, a reachable relay and, for private boards, access to the encrypted board key. The application has no API server, database, account service or Super App import.
+This repository builds a static React application with a single package and lockfile. The browser talks directly to Nostr relays and the selected signer. Sharing a board needs an address, a reachable relay and, for private boards, access to the encrypted board key. The browser owns the event cache. The application requires no backend or Super App import.
 
 ## Boundaries
 
@@ -17,13 +17,16 @@ This repository builds a static React application with a single package and lock
 
 A workspace instance belongs to one identity and relay configuration. Changing either tears down its subscriptions and in-memory board data. The library merges authored public boards, current public maintainer matches and private references from the owner’s encrypted kind-32303 lists. A direct public address can be opened without signing in. The board route can recover a private view key independently of dashboard loading. A link with a different relay hint can prefill relay settings.
 
-The UI treats relay subscriptions as signals to obtain a fresh authorized snapshot. Refetches are coalesced, stale route results are ignored, and incoming WebSocket payloads never go directly into a card component. Known shared boards are also watched by owner and identifier, so losing a public membership tag still triggers discovery. My Tasks reads up to four boards concurrently. Users can inspect relay failures and retry.
+Board discovery, direct board routes, tasks and private card drawers replay signed events from IndexedDB and subscribe to the configured relays in parallel. Discovery and card results stream as they arrive. Membership checks and deletion queries wait for their cached records before exposing content. Remote EOSE controls edit readiness independently. Within a workspace, observers of the same filter share a live relay request until the final observer leaves. Reconnects replay the full filter to recover missed changes.
+
+One worker serves account- and relay-scoped ports using the local-relay client protocol and IndexedDB storage adapter. It retains signed revisions and kind-5 events so the SDK can validate encrypted content, break timestamp ties and apply author-bound deletions. The authenticated transport persists acknowledged writes through the local client. Multi-event membership changes and rotations continue to require relay acknowledgement at each step.
 
 ## Dependencies
 
 | Dependency | Pinned version | Use |
 | --- | --- | --- |
 | @formstr/kanban-sdk | 0.1.1 | Public/private event codecs, lists, membership, cryptography, rank calculations and mutations |
+| @formstr/local-relay | 0.7.2 | Worker client protocol and IndexedDB event storage |
 | @formstr/signer | 0.3.2 | Browser signers, account creation/unlock and NIP-46 pairing |
 | @formstr/common-ui | 0.1.2 | Formstr suite app drawer |
 | nostr-tools | 2.25.4 | Verified Nostr events, relay pool and NIP-19 addressing |

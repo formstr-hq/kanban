@@ -242,7 +242,9 @@ export function BoardView(props: BoardViewProps) {
   const [filter, setFilter] = useState(EMPTY_FILTER);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [dragging, setDragging] = useState("");
-  const [savingMove, setSavingMove] = useState(false);
+  const [moveStatus, setMoveStatus] = useState<"idle" | "saving" | "published">(
+    "idle",
+  );
   const [copied, setCopied] = useState(false);
   const [moves, setMoves] = useState(
     new Map<
@@ -361,15 +363,16 @@ export function BoardView(props: BoardViewProps) {
         card: { ...card, status, rank: computeRank(ranks, index) },
       };
       apply(change);
-      setSavingMove(true);
+      setMoveStatus("saving");
       try {
         const saved = await sdk.moveCard(board, live, id, status, index);
         apply({ ...change, card: saved });
+        setMoveStatus("published");
       } catch (error) {
+        setMoveStatus("idle");
         apply(previous);
         throw error;
       } finally {
-        setSavingMove(false);
         void onRefresh(undefined, false);
       }
     }
@@ -449,9 +452,13 @@ export function BoardView(props: BoardViewProps) {
             Clear
           </button>
         )}
-        {(loadingCards || savingMove) && (
+        {(moveStatus !== "idle" || (loadingCards && !props.refreshError)) && (
           <span className="kb-tool-stats" role="status">
-            {loadingCards ? "Loading cards…" : "Saving move…"}
+            {moveStatus === "saving"
+              ? "Saving move…"
+              : loadingCards && !props.refreshError
+                ? "Syncing with relays…"
+                : "Move published"}
           </span>
         )}
       </div>
